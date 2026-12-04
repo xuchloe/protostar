@@ -18,6 +18,7 @@ from matplotlib.ticker import PercentFormatter
 from casatools import componentlist, table
 from casatasks import importfits, imfit, simobserve, uvmodelfit, mstransform
 from casaplotms import plotms
+from pathlib import Path
 import os
 import re
 import shutil
