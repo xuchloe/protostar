@@ -15,8 +15,9 @@ from find_source import summary
 import sigfig
 from matplotlib import pyplot as plt
 from matplotlib.ticker import PercentFormatter
-from casatools import componentlist
-from casatasks import importfits, imfit, simobserve, uvmodelfit
+from casatools import componentlist, table
+from casatasks import importfits, imfit, simobserve, uvmodelfit, mstransform
+from casaplotms import plotms
 import os
 import re
 import shutil
@@ -136,7 +137,7 @@ def compare_imfit_summary(
     return (imfit_result, summary_result)
 
 
-def generate_ms_simobserve(
+def generate_averaged_ms(
     project_name: str,
     source_position: str,
     source_type : str,
@@ -147,15 +148,16 @@ def generate_ms_simobserve(
     flux_unit: str = 'Jy',
     field_center: str = 'J2000 18h00m00.0s -23d00m00.0s',
     antenna_list: str | Path = 'alma;0.5arcsec',
-    incenter: str | int | float = '230.0GHz',
+    freq: float = 230.0,
+    freq_unit: str = 'GHz',
     compwidth: str | int | float = '2.0GHz',
     comp_nchan: int = 64,
     totaltime: str | int | float = '1200s',
     integration: str | int | float = '10s',
 ):
     """
-    Generate a synthetic CASA Measurement Set with `simobserve()` and perform
-    visibility fitting with `uvmodelfit()` and `uv_fit_no_image()`.
+    Generate a synthetic CASA Measurement Set with `simobserve()` and average
+    over spectral windows and channels with `mstransform()`.
 
     Parameters
     ----------
@@ -201,28 +203,28 @@ def generate_ms_simobserve(
     antenna_list : str | Path
         A string-parsable antenna list or a path to the antenna configuration
         file.
-    incenter: str | int | float, optional
-        The central sky frequency of the simulated observation track.
-        The accepted format is a numerical value directly followed by a valid
-        frequency unit: 'GHz' (Gigahertz), 'MHz' (Megahertz), 'kHz'
-        (Kilohertz), 'Hz' (Hertz).
-        Pure numbers are assumed to be in Hz.
-    compwidth: str | int | float, optional
+    freq : float, optional
+        The central sky frequency of the simulated observation track, in the
+        units given by `freq_unit`.
+    freq_unit : str, optional
+        The frequency unit. Accepted values are 'GHz' (Gigahertz), 'MHz'
+        (Megahertz), 'kHz' (Kilohertz), 'Hz' (Hertz).
+    compwidth : str | int | float, optional
         The total, continuous bandwidth of the spectral window of the simulated
         observation track.
         The accepted format is a numerical value directly followed by a valid
         frequency unit: 'GHz' (Gigahertz), 'MHz' (Megahertz), 'kHz'
         (Kilohertz), 'Hz' (Hertz).
         Pure numbers are assumed to be in Hz.
-    comp_nchan: int, optional
+    comp_nchan : int, optional
         The number of discrete spectral frequency channels inside the total
         bandwidth of the simulated observation track.
-    totaltime: str | int | float, optional
+    totaltime : str | int | float, optional
         The total duration of the simulated obesrvation track.
         The accepted format is a numerical value directly followed by a valid
         time unit: 's' (seconds), 'min' (minutes), 'h' (hours), 'd' (days).
         Pure numbers are assumed to be in seconds.
-    integration: str, optional
+    integration : str, optional
         The integration interval of a single simulated visibility measurement
         stamp.
         The accepted format is a numerical value directly followed by a valid
@@ -250,11 +252,11 @@ def generate_ms_simobserve(
 
     cl.done()
 
-    parsed_maj_ax = re.match(r'^(\d+\.?\d*)([a-zA-Z]+)', major_axis)
-    min_ax_val = float(parsed_maj_ax.group(1)) * ratio
-    minor_axis = f'{min_ax_val}' + parsed_maj_ax.group(2)
-
-    print(minor_axis)
+    if major_axis:
+        parsed_maj_ax = re.match(r'^(\d+\.?\d*)([a-zA-Z]+)', major_axis)
+    if ratio:
+        min_ax_val = float(parsed_maj_ax.group(1)) * ratio
+        minor_axis = f'{min_ax_val}' + parsed_maj_ax.group(2)
 
     source_params = {
         'flux': flux,
@@ -271,9 +273,14 @@ def generate_ms_simobserve(
 
     # Save components to disk.
     cl.rename(f"{project_name}.cl")
+    for i in range(cl.length()):
+        cl.setspectrum(
+            which=i,
+            type='constant',
+            index=0.0,
+        )
+        cl.setfreq(which=i, value=freq, unit=freq_unit)
     cl.done()
-
-    print(f"Component list saved as: {project_name}.cl")
 
     # Generate the MS with simobserve().
     simobserve(
@@ -285,21 +292,49 @@ def generate_ms_simobserve(
         antennalist=antenna_list,
         totaltime=totaltime,
         integration=integration,
-        indirection=field_center,
-        incenter=incenter,
-        thermalnoise='',
+        direction=field_center,
+        thermalnoise='tsys-atm',
         graphics='none',
         verbose=True,
         overwrite=True,
     )
 
+    vis = f'./{project_name}/{project_name}.alma_0.5arcsec.ms'
+    outputvis = f'./{project_name}/{project_name}_averaged.alma_0.5arcsec.ms'
+
+    # Get the number of channels in each spectral window and total number of
+    # channels across SPWs.
+    tb = table()
+    tb.open(vis + '/SPECTRAL_WINDOW')
+    nchan_per_spw = tb.getcol('NUM_CHAN')
+    tb.close()
+    total_nchan = int(nchan_per_spw.sum())
+
+    # Average all channels into one output channel.
+    mstransform(
+        vis=vis,
+        outputvis=outputvis,
+        datacolumn='all',
+        combinespws=False,  # Because there is only 1 SPW.
+        chanaverage=True,
+        chanbin=total_nchan,
+        keepflags=False,
+    )
+
 
 def compare_uvmodelfit_uv_fit_no_image(
-
+    ms_path : str | Path,
+    source_type : str,
+    flux_guess : float,
+    ra_guess : float,
+    dec_guess : float,
+    width_guess : float | None = None,
+    ratio_guess : float | None = None,
+    pa_guess : float | None = None,
+    niter : int = 5,
 ):
-
     casa_src_type = source_type.upper()
-    uvfit_src_type = source_type.lower()
+    uv_fit_src_type = source_type.lower()
 
     if casa_src_type not in ['P', 'G', 'D']:
         raise ValueError(
@@ -320,7 +355,7 @@ def compare_uvmodelfit_uv_fit_no_image(
             pa_guess
         ]
 
-    uvmodelfit(
+    uvmf_results = uvmodelfit(
         vis=str(ms_path),
         field="",
         spw="",
@@ -329,14 +364,68 @@ def compare_uvmodelfit_uv_fit_no_image(
         niter=niter,
     )
 
-    # flux_guess,
-    #         0.0, 0.0,
-    #         major_guess,
-    #         minor_guess,
-    #         pa_guess,
-    #     ],
+    tb = table()
+    tb.open(ms_path)
 
-    return str(ms_path)
+    try:
+        uvw_meters = tb.getcol("UVW").T
+        vis = tb.getcol('DATA').transpose(2, 0, 1)
+        weights = tb.getcol("WEIGHT").T
+    finally:
+        tb.close()
+
+    # Read observing frequencies.
+    tb.open(str(ms_path) + "/SPECTRAL_WINDOW")
+    freqs = tb.getcol("CHAN_FREQ")  # Hz
+    tb.close()
+    freq_hz = freqs[0, 0]  # Since channels should all be averaged into one.
+
+    # Convert UVW into wavelengths.
+    c = 299792458.0
+    uvw_lambda = uvw_meters * (freq_hz / c)
+
+    # Antenna diameter.
+    tb.open(ms_path + "/ANTENNA")
+    diameters = tb.getcol("DISH_DIAMETER")  # Meters
+    tb.close()
+    D = np.mean(diameters)
+
+    # Perform a geometric average of the parallel hand polarizations.
+    v1 = np.array(vis[:, 0, 0])
+    v2 = np.array(vis[:, 1, 0])
+    w1 = np.array(weights[:, 0])
+    w2 = np.array(weights[:, 1])
+
+    total_weight = w1 + w2
+    averaged_vis = (w1 * v1 + w2 * v2) / total_weight
+
+    c = 299792458.0
+
+    u = uvw_lambda[:, 0]
+    v = uvw_lambda[:, 1]
+    re = averaged_vis.real
+    im = averaged_vis.imag
+    freq_holder = [freq_hz] * len(u)
+
+    vis = []
+    temp_vis = zip(freq_holder, u, v, re, im, total_weight)
+    for tup in temp_vis:
+        vis.append(list(tup))
+
+    uv_fit_results = uv_fit_no_image(
+        vis=vis,
+        sources=[f'{uv_fit_src_type}'],
+        flux_guess=[flux_guess],
+        ra_guess=[-ra_guess],  # To account for differing conventions.
+        dec_guess=[-dec_guess],  # To account for differing conventions.
+        width_guess=[width_guess],
+        ratio_guess=[ratio_guess],
+        angle_guess=[pa_guess],
+        antenna_diameter=D,
+        extreme_case_check=False,
+    )
+
+    return uv_fit_results
 
 
 P_PARAMS = ['peak', 'ra', 'dec']
@@ -855,8 +944,8 @@ def sim_best_auto_detect(
         for i in range(n_peaks, 0, -1):
             temp = auto_detect(
                 vis=vis,
-                info=new_info,
                 n_sources=i,
+                info=new_info,
                 clean_output=clean_output,
                 corner_plot=corner_plot,
             )
@@ -869,8 +958,8 @@ def sim_best_auto_detect(
     else:
         results = auto_detect(
             vis=vis,
-            info=new_info,
             n_sources=n_sources,
+            info=new_info,
             clean_output=clean_output,
             corner_plot=corner_plot,
             min_sep=min_sep,
@@ -882,393 +971,393 @@ def sim_best_auto_detect(
         raise ValueError("All attempts failed to converge.")
 
 
-def score(z):
-    k = int(abs(z)) # sigma bin
-    numerator = 2 * (norm.cdf(k+1) - norm.cdf(k)) # probability of being in this sigma bin
-    denominator = 2 * (norm.cdf(1) - norm.cdf(0)) # probability of being in 0 to 1 sigma bin, normalization factor so that score of 1 corresponds to being in 0 to 1 sigma bin
-    return numerator / denominator
+# def score(z):
+#     k = int(abs(z)) # sigma bin
+#     numerator = 2 * (norm.cdf(k+1) - norm.cdf(k)) # probability of being in this sigma bin
+#     denominator = 2 * (norm.cdf(1) - norm.cdf(0)) # probability of being in 0 to 1 sigma bin, normalization factor so that score of 1 corresponds to being in 0 to 1 sigma bin
+#     return numerator / denominator
 
 
-def average_points(fits_file, sources, peaks, coords, noise, widths=None, ratios=None, thetas=None, reps=100):
-    all_points = []
-    peak_pts = []
-    ra_pts = []
-    dec_pts = []
-    pixel = 0.214255908880632
-    image_edge = pixel * 194
-    num_pixels = 194**2
-    beam_maj = 1.96
+# def average_points(fits_file, sources, peaks, coords, noise, widths=None, ratios=None, thetas=None, reps=100):
+#     all_points = []
+#     peak_pts = []
+#     ra_pts = []
+#     dec_pts = []
+#     pixel = 0.214255908880632
+#     image_edge = pixel * 194
+#     num_pixels = 194**2
+#     beam_maj = 1.96
 
-    all_peaks = {}
-    all_ras = {}
-    all_decs = {}
-    # all_sigmas = {}
-    num_errors = 0
-    for i in range(reps):
-        # give some variation to parameters
-        new_peaks = [peak * np.random.uniform(0.95, 1.05) for peak in peaks] # plus or minus 5% on snr
-        new_coords = [(ra + np.random.uniform(-beam_maj/2, beam_maj/2), dec + np.random.uniform(-beam_maj/2, beam_maj/2)) for ra, dec in coords] # plus or minus half beam major fwhm on position
+#     all_peaks = {}
+#     all_ras = {}
+#     all_decs = {}
+#     # all_sigmas = {}
+#     num_errors = 0
+#     for i in range(reps):
+#         # give some variation to parameters
+#         new_peaks = [peak * np.random.uniform(0.95, 1.05) for peak in peaks] # plus or minus 5% on snr
+#         new_coords = [(ra + np.random.uniform(-beam_maj/2, beam_maj/2), dec + np.random.uniform(-beam_maj/2, beam_maj/2)) for ra, dec in coords] # plus or minus half beam major fwhm on position
 
-        info, vis = generate_synthetic_info_vis(fits_file, sources, new_peaks, new_coords, noise, widths, ratios, thetas)
+#         info, vis = generate_synthetic_info_vis(fits_file, sources, new_peaks, new_coords, noise, widths, ratios, thetas)
 
-        pts = 0
-        result = auto_detect(info, vis, corner_plot=False)[0]
+#         pts = 0
+#         result = auto_detect(info, vis, corner_plot=False)[0]
 
-        # try:
-        #     result = sim_auto_detect(info, vis, corner_plot=False)[0]
-        # except:
-        #     print(f"Error occurred while running simulation for rep {i}")
-        #     num_errors += 1
-        #     continue
-        counter = 0
-        # gaussians = 0
-        for key, res in result['result'].items():
-            if key not in all_peaks:
-                all_peaks[key] = []
-            if key not in all_ras:
-                all_ras[key] = []
-            if key not in all_decs:
-                all_decs[key] = []
-            src_type = res['type']
-            peak = (float(res['peak'][0][0]), float(res['peak'][0][1]))
-            all_peaks[key].append(peak[0]-new_peaks[counter]) # the delta
-            ra = (float(res['ra'][0][0]), float(res['ra'][0][1]))
-            all_ras[key].append(ra[0]-new_coords[counter][0]) # the delta
-            dec = (float(res['dec'][0][0]), float(res['dec'][0][1]))
-            all_decs[key].append(dec[0]-new_coords[counter][1]) # the delta
-            # if src_type == 'c':
-            #     if key not in all_sigmas:
-            #         all_sigmas[key] = []
-            #     sigma = (float(res['sigma'][0][0]), float(res['sigma'][0][1]))
-            #     all_sigmas[key].append(sigma[0])
+#         # try:
+#         #     result = sim_auto_detect(info, vis, corner_plot=False)[0]
+#         # except:
+#         #     print(f"Error occurred while running simulation for rep {i}")
+#         #     num_errors += 1
+#         #     continue
+#         counter = 0
+#         # gaussians = 0
+#         for key, res in result['result'].items():
+#             if key not in all_peaks:
+#                 all_peaks[key] = []
+#             if key not in all_ras:
+#                 all_ras[key] = []
+#             if key not in all_decs:
+#                 all_decs[key] = []
+#             src_type = res['type']
+#             peak = (float(res['peak'][0][0]), float(res['peak'][0][1]))
+#             all_peaks[key].append(peak[0]-new_peaks[counter]) # the delta
+#             ra = (float(res['ra'][0][0]), float(res['ra'][0][1]))
+#             all_ras[key].append(ra[0]-new_coords[counter][0]) # the delta
+#             dec = (float(res['dec'][0][0]), float(res['dec'][0][1]))
+#             all_decs[key].append(dec[0]-new_coords[counter][1]) # the delta
+#             # if src_type == 'c':
+#             #     if key not in all_sigmas:
+#             #         all_sigmas[key] = []
+#             #     sigma = (float(res['sigma'][0][0]), float(res['sigma'][0][1]))
+#             #     all_sigmas[key].append(sigma[0])
 
-            # immediately gets -1 point if spurious detection
-            significance_threshold = norm.ppf(-1/num_pixels, loc=0, scale=1) # threshold for being a once in image significant detection
-            z_peak = (peak[0]-new_peaks[counter]) / noise if peak[1] > 0 else float('inf')
-            if (abs(ra[0]-new_coords[counter][0])>5*(beam_maj/2) or abs(dec[0]-new_coords[counter][1])>5*(beam_maj/2)) and z_peak >= significance_threshold: # spurious detection if at least 5 sigma off in position and sigificant peak
-                pts = -1
-                peak_pts.append(-1/3)
-                ra_pts.append(-1/3)
-                dec_pts.append(-1/3)
-                counter += 1
-                continue
+#             # immediately gets -1 point if spurious detection
+#             significance_threshold = norm.ppf(-1/num_pixels, loc=0, scale=1) # threshold for being a once in image significant detection
+#             z_peak = (peak[0]-new_peaks[counter]) / noise if peak[1] > 0 else float('inf')
+#             if (abs(ra[0]-new_coords[counter][0])>5*(beam_maj/2) or abs(dec[0]-new_coords[counter][1])>5*(beam_maj/2)) and z_peak >= significance_threshold: # spurious detection if at least 5 sigma off in position and sigificant peak
+#                 pts = -1
+#                 peak_pts.append(-1/3)
+#                 ra_pts.append(-1/3)
+#                 dec_pts.append(-1/3)
+#                 counter += 1
+#                 continue
 
-            # peak points
-            pts += score(z_peak)
-            peak_pts.append(score(z_peak))
+#             # peak points
+#             pts += score(z_peak)
+#             peak_pts.append(score(z_peak))
 
-            # ra points
-            z_ra = (ra[0]-new_coords[counter][0]) / beam_maj if ra[1] > 0 else float('inf')
-            pts += score(z_ra)
-            ra_pts.append(score(z_ra))
+#             # ra points
+#             z_ra = (ra[0]-new_coords[counter][0]) / beam_maj if ra[1] > 0 else float('inf')
+#             pts += score(z_ra)
+#             ra_pts.append(score(z_ra))
 
-            # dec points
-            z_dec = (dec[0]-new_coords[counter][1]) / beam_maj if dec[1] > 0 else float('inf')
-            pts += score(z_dec)
-            dec_pts.append(score(z_dec))
+#             # dec points
+#             z_dec = (dec[0]-new_coords[counter][1]) / beam_maj if dec[1] > 0 else float('inf')
+#             pts += score(z_dec)
+#             dec_pts.append(score(z_dec))
 
-            counter += 1
-        all_points.append(pts)
+#             counter += 1
+#         all_points.append(pts)
 
-    # histograms of deltas
-    if all_peaks:
-        peak_keys = list(all_peaks.keys())
-        pfig, pax = plt.subplots(nrows=1, ncols=len(peak_keys))
-        if len(peak_keys) == 1:
-            pax = [pax]
-        for i in range(len(peak_keys)):
-            key = peak_keys[i]
-            pax[i].hist(all_peaks[key], bins=20, color='b', edgecolor='k', weights=np.ones(len(all_peaks[key]))/len(all_peaks[key]))
-            pax[i].set_title(f'Peak, {key}')
-            pax[i].yaxis.set_major_formatter(PercentFormatter(xmax=1))
-            pax[i].set_ylabel('Frequencies')
-            pax[i].set_xlabel('Difference from \ntrue value [Jy]')
-            pax[i].tick_params(axis='x', labelrotation=45)
-            pfig.tight_layout(pad=2.0)
-    if all_ras:
-        ra_keys = list(all_ras.keys())
-        rfig,rax = plt.subplots(nrows=1, ncols=len(ra_keys))
-        if len(ra_keys) == 1:
-            rax = [rax]
-        for i in range(len(ra_keys)):
-            key = ra_keys[i]
-            rax[i].hist(all_ras[key], bins=20, color='g', edgecolor='k', weights=np.ones(len(all_ras[key]))/len(all_ras[key]))
-            rax[i].set_title(f'RA, {key}')
-            rax[i].yaxis.set_major_formatter(PercentFormatter(xmax=1))
-            rax[i].set_ylabel('Frequencies')
-            rax[i].set_xlabel('Difference from \ntrue value [arcsec]')
-            rax[i].tick_params(axis='x', labelrotation=45)
-            rfig.tight_layout(pad=2.0)
-    if all_decs:
-        dec_keys = list(all_decs.keys())
-        dfig,dax = plt.subplots(nrows=1, ncols=len(dec_keys))
-        if len(dec_keys) == 1:
-            dax = [dax]
-        for i in range(len(dec_keys)):
-            key = dec_keys[i]
-            dax[i].hist(all_decs[key], bins=20, color='r', edgecolor='k', weights=np.ones(len(all_decs[key]))/len(all_decs[key]))
-            dax[i].set_title(f'Dec, {key}')
-            dax[i].yaxis.set_major_formatter(PercentFormatter(xmax=1))
-            dax[i].set_ylabel('Frequencies')
-            dax[i].set_xlabel('Difference from \ntrue value [arcsec]')
-            dax[i].tick_params(axis='x', labelrotation=45)
-            dfig.tight_layout(pad=2.0)
-    # if all_sigmas:
-    #     sigma_keys = list(all_sigmas.keys())
-    #     sfig,sax = plt.subplots(nrows=1, ncols=len(sigma_keys))
-    #     if len(sigma_keys) == 1:
-    #         sax = [sax]
-    #     for i in range(len(sigma_keys)):
-    #         key = sigma_keys[i]
-    #         sax[i].hist(all_sigmas[key], bins=20, color='c', edgecolor='k')
-    #         sax[i].set_title(f'Sigma, {key}')
+#     # histograms of deltas
+#     if all_peaks:
+#         peak_keys = list(all_peaks.keys())
+#         pfig, pax = plt.subplots(nrows=1, ncols=len(peak_keys))
+#         if len(peak_keys) == 1:
+#             pax = [pax]
+#         for i in range(len(peak_keys)):
+#             key = peak_keys[i]
+#             pax[i].hist(all_peaks[key], bins=20, color='b', edgecolor='k', weights=np.ones(len(all_peaks[key]))/len(all_peaks[key]))
+#             pax[i].set_title(f'Peak, {key}')
+#             pax[i].yaxis.set_major_formatter(PercentFormatter(xmax=1))
+#             pax[i].set_ylabel('Frequencies')
+#             pax[i].set_xlabel('Difference from \ntrue value [Jy]')
+#             pax[i].tick_params(axis='x', labelrotation=45)
+#             pfig.tight_layout(pad=2.0)
+#     if all_ras:
+#         ra_keys = list(all_ras.keys())
+#         rfig,rax = plt.subplots(nrows=1, ncols=len(ra_keys))
+#         if len(ra_keys) == 1:
+#             rax = [rax]
+#         for i in range(len(ra_keys)):
+#             key = ra_keys[i]
+#             rax[i].hist(all_ras[key], bins=20, color='g', edgecolor='k', weights=np.ones(len(all_ras[key]))/len(all_ras[key]))
+#             rax[i].set_title(f'RA, {key}')
+#             rax[i].yaxis.set_major_formatter(PercentFormatter(xmax=1))
+#             rax[i].set_ylabel('Frequencies')
+#             rax[i].set_xlabel('Difference from \ntrue value [arcsec]')
+#             rax[i].tick_params(axis='x', labelrotation=45)
+#             rfig.tight_layout(pad=2.0)
+#     if all_decs:
+#         dec_keys = list(all_decs.keys())
+#         dfig,dax = plt.subplots(nrows=1, ncols=len(dec_keys))
+#         if len(dec_keys) == 1:
+#             dax = [dax]
+#         for i in range(len(dec_keys)):
+#             key = dec_keys[i]
+#             dax[i].hist(all_decs[key], bins=20, color='r', edgecolor='k', weights=np.ones(len(all_decs[key]))/len(all_decs[key]))
+#             dax[i].set_title(f'Dec, {key}')
+#             dax[i].yaxis.set_major_formatter(PercentFormatter(xmax=1))
+#             dax[i].set_ylabel('Frequencies')
+#             dax[i].set_xlabel('Difference from \ntrue value [arcsec]')
+#             dax[i].tick_params(axis='x', labelrotation=45)
+#             dfig.tight_layout(pad=2.0)
+#     # if all_sigmas:
+#     #     sigma_keys = list(all_sigmas.keys())
+#     #     sfig,sax = plt.subplots(nrows=1, ncols=len(sigma_keys))
+#     #     if len(sigma_keys) == 1:
+#     #         sax = [sax]
+#     #     for i in range(len(sigma_keys)):
+#     #         key = sigma_keys[i]
+#     #         sax[i].hist(all_sigmas[key], bins=20, color='c', edgecolor='k')
+#     #         sax[i].set_title(f'Sigma, {key}')
 
-    return {'average total points': round(float(np.mean(all_points)),2), 'std total points': round(float(np.std(all_points)),2),\
-            'average peak points': round(float(np.mean(peak_pts)),2), 'std peak points': round(float(np.std(peak_pts)),2),\
-            'average ra points': round(float(np.mean(ra_pts)),2), 'std ra points': round(float(np.std(ra_pts)),2),\
-            'average dec points': round(float(np.mean(dec_pts)),2), 'std dec points': round(float(np.std(dec_pts)),2),\
-            'number of errors': num_errors}
+#     return {'average total points': round(float(np.mean(all_points)),2), 'std total points': round(float(np.std(all_points)),2),\
+#             'average peak points': round(float(np.mean(peak_pts)),2), 'std peak points': round(float(np.std(peak_pts)),2),\
+#             'average ra points': round(float(np.mean(ra_pts)),2), 'std ra points': round(float(np.std(ra_pts)),2),\
+#             'average dec points': round(float(np.mean(dec_pts)),2), 'std dec points': round(float(np.std(dec_pts)),2),\
+#             'number of errors': num_errors}
 
 
-def average_by_snr(fits_file, sources, coords, noise, widths=None, ratios=None, thetas=None, reps_per_snr=50, snr_vals=[3,4,5,6,7,8,9,10,20,50,100,200,500,1000]):
-    # single source only for now, can be extended to multiple sources in the future
-    pixel = 0.214255908880632
-    image_edge = pixel * 194
-    num_pixels = 194**2
-    beam_maj = 1.96
-    peaks_by_snr = []
-    peak_std_by_snr = []
-    ras_by_snr = []
-    ra_std_by_snr = []
-    decs_by_snr = []
-    dec_std_by_snr = []
-    # sigmas_by_snr = []
-    # sigma_std_by_snr = []
-    # snr_vals_for_sigma = []
-    points_by_snr = []
-    point_std_by_snr = []
+# def average_by_snr(fits_file, sources, coords, noise, widths=None, ratios=None, thetas=None, reps_per_snr=50, snr_vals=[3,4,5,6,7,8,9,10,20,50,100,200,500,1000]):
+#     # single source only for now, can be extended to multiple sources in the future
+#     pixel = 0.214255908880632
+#     image_edge = pixel * 194
+#     num_pixels = 194**2
+#     beam_maj = 1.96
+#     peaks_by_snr = []
+#     peak_std_by_snr = []
+#     ras_by_snr = []
+#     ra_std_by_snr = []
+#     decs_by_snr = []
+#     dec_std_by_snr = []
+#     # sigmas_by_snr = []
+#     # sigma_std_by_snr = []
+#     # snr_vals_for_sigma = []
+#     points_by_snr = []
+#     point_std_by_snr = []
 
-    for snr in snr_vals:
-        peaks = [snr * noise]
+#     for snr in snr_vals:
+#         peaks = [snr * noise]
 
-        all_points = []
-        all_peaks = {}
-        all_ras = {}
-        all_decs = {}
-        # all_sigmas = {}
-        num_errors = 0
-        for i in range(reps_per_snr):
-            # give some variation to parameters
-            coords = [(ra + np.random.uniform(-beam_maj/2, beam_maj/2), dec + np.random.uniform(-beam_maj/2, beam_maj/2)) for ra, dec in coords] # plus or minus half beam major fwhm on position
-            info, vis = generate_synthetic_info_vis(fits_file, sources, peaks, coords, noise, widths, ratios, thetas)
+#         all_points = []
+#         all_peaks = {}
+#         all_ras = {}
+#         all_decs = {}
+#         # all_sigmas = {}
+#         num_errors = 0
+#         for i in range(reps_per_snr):
+#             # give some variation to parameters
+#             coords = [(ra + np.random.uniform(-beam_maj/2, beam_maj/2), dec + np.random.uniform(-beam_maj/2, beam_maj/2)) for ra, dec in coords] # plus or minus half beam major fwhm on position
+#             info, vis = generate_synthetic_info_vis(fits_file, sources, peaks, coords, noise, widths, ratios, thetas)
 
-            pts = 0
-            try:
-                result = sim_auto_detect(info, vis, corner_plot=False)[0]
-            except:
-                print(f"Error occurred while running simulation for rep {i}")
-                num_errors += 1
-                continue
-            counter = 0
-            # gaussians = 0
-            for key, res in result['result'].items():
-                if key not in all_peaks:
-                    all_peaks[key] = []
-                if key not in all_ras:
-                    all_ras[key] = []
-                if key not in all_decs:
-                    all_decs[key] = []
-                src_type = res['type']
-                peak = (float(res['peak'][0][0]), float(res['peak'][0][1]))
-                all_peaks[key].append(peak[0]-peaks[counter]) # the delta
-                ra = (float(res['ra'][0][0]), float(res['ra'][0][1]))
-                all_ras[key].append(ra[0]-coords[counter][0]) # the delta
-                dec = (float(res['dec'][0][0]), float(res['dec'][0][1]))
-                all_decs[key].append(dec[0]-coords[counter][1]) # the delta
-                # if src_type == 'c':
-                #     if key not in all_sigmas:
-                #         all_sigmas[key] = []
-                #     sigma = (float(res['sigma'][0][0]), float(res['sigma'][0][1]))
-                #     all_sigmas[key].append(sigma[0])
+#             pts = 0
+#             try:
+#                 result = sim_auto_detect(info, vis, corner_plot=False)[0]
+#             except:
+#                 print(f"Error occurred while running simulation for rep {i}")
+#                 num_errors += 1
+#                 continue
+#             counter = 0
+#             # gaussians = 0
+#             for key, res in result['result'].items():
+#                 if key not in all_peaks:
+#                     all_peaks[key] = []
+#                 if key not in all_ras:
+#                     all_ras[key] = []
+#                 if key not in all_decs:
+#                     all_decs[key] = []
+#                 src_type = res['type']
+#                 peak = (float(res['peak'][0][0]), float(res['peak'][0][1]))
+#                 all_peaks[key].append(peak[0]-peaks[counter]) # the delta
+#                 ra = (float(res['ra'][0][0]), float(res['ra'][0][1]))
+#                 all_ras[key].append(ra[0]-coords[counter][0]) # the delta
+#                 dec = (float(res['dec'][0][0]), float(res['dec'][0][1]))
+#                 all_decs[key].append(dec[0]-coords[counter][1]) # the delta
+#                 # if src_type == 'c':
+#                 #     if key not in all_sigmas:
+#                 #         all_sigmas[key] = []
+#                 #     sigma = (float(res['sigma'][0][0]), float(res['sigma'][0][1]))
+#                 #     all_sigmas[key].append(sigma[0])
 
-                # immediately gets -1 point if spurious detection
-                significance_threshold = norm.ppf(-1/num_pixels, loc=0, scale=1) # threshold for being a once in image significant detection
-                z_peak = (peak[0]-peaks[counter]) / noise if peak[1] > 0 else float('inf')
-                if (abs(ra[0]-coords[counter][0])>5*(beam_maj/2) or abs(dec[0]-coords[counter][1])>5*(beam_maj/2)) and z_peak >= significance_threshold: # spurious detection if at least 5 sigma off in position and sigificant peak
-                    pts = -1
-                    counter += 1
-                    continue
+#                 # immediately gets -1 point if spurious detection
+#                 significance_threshold = norm.ppf(-1/num_pixels, loc=0, scale=1) # threshold for being a once in image significant detection
+#                 z_peak = (peak[0]-peaks[counter]) / noise if peak[1] > 0 else float('inf')
+#                 if (abs(ra[0]-coords[counter][0])>5*(beam_maj/2) or abs(dec[0]-coords[counter][1])>5*(beam_maj/2)) and z_peak >= significance_threshold: # spurious detection if at least 5 sigma off in position and sigificant peak
+#                     pts = -1
+#                     counter += 1
+#                     continue
 
-                # peak points
-                pts += score(z_peak)
+#                 # peak points
+#                 pts += score(z_peak)
 
-                # ra points
-                z_ra = (ra[0]-coords[counter][0]) / beam_maj if ra[1] > 0 else float('inf')
-                pts += score(z_ra)
+#                 # ra points
+#                 z_ra = (ra[0]-coords[counter][0]) / beam_maj if ra[1] > 0 else float('inf')
+#                 pts += score(z_ra)
 
-                # dec points
-                z_dec = (dec[0]-coords[counter][1]) / beam_maj if dec[1] > 0 else float('inf')
-                pts += score(z_dec)
+#                 # dec points
+#                 z_dec = (dec[0]-coords[counter][1]) / beam_maj if dec[1] > 0 else float('inf')
+#                 pts += score(z_dec)
 
-                counter += 1
-            all_points.append(pts)
+#                 counter += 1
+#             all_points.append(pts)
 
-        if all_peaks:
-            peaks_by_snr.append(np.mean(list(all_peaks.values())))
-            peak_std_by_snr.append(np.std(list(all_peaks.values())))
-        if all_ras:
-            ras_by_snr.append(np.mean(list(all_ras.values())))
-            ra_std_by_snr.append(np.std(list(all_ras.values())))
-        if all_decs:
-            decs_by_snr.append(np.mean(list(all_decs.values())))
-            dec_std_by_snr.append(np.std(list(all_decs.values())))
-        # if all_sigmas:
-        #     sigmas_by_snr.append(np.mean(list(all_sigmas.values())))
-        #     sigma_std_by_snr.append(np.std(list(all_sigmas.values())))
-        #     snr_vals_for_sigma.append(snr)
-        points_by_snr.append(round(float(np.mean(all_points)),2))
-        point_std_by_snr.append(round(float(np.std(all_points)),2))
+#         if all_peaks:
+#             peaks_by_snr.append(np.mean(list(all_peaks.values())))
+#             peak_std_by_snr.append(np.std(list(all_peaks.values())))
+#         if all_ras:
+#             ras_by_snr.append(np.mean(list(all_ras.values())))
+#             ra_std_by_snr.append(np.std(list(all_ras.values())))
+#         if all_decs:
+#             decs_by_snr.append(np.mean(list(all_decs.values())))
+#             dec_std_by_snr.append(np.std(list(all_decs.values())))
+#         # if all_sigmas:
+#         #     sigmas_by_snr.append(np.mean(list(all_sigmas.values())))
+#         #     sigma_std_by_snr.append(np.std(list(all_sigmas.values())))
+#         #     snr_vals_for_sigma.append(snr)
+#         points_by_snr.append(round(float(np.mean(all_points)),2))
+#         point_std_by_snr.append(round(float(np.std(all_points)),2))
 
-    if peaks_by_snr:
-        pfig, pax = plt.subplots()
-        snr_measured = [peak/noise for peak in peaks_by_snr]
-        snr_std = [std/noise for std in peak_std_by_snr]
-        pax.errorbar(snr_vals, snr_measured, yerr=snr_std, fmt='o', color='b', ecolor='b', capsize=5)
-        pax.set_xscale('log')
-        pax.set_title('Difference in SNR vs True SNR')
-        pax.set_ylabel('Difference in SNR')
-        pax.set_xlabel('True SNR')
-    if ras_by_snr:
-        rfig, rax = plt.subplots()
-        rax.errorbar(snr_vals, ras_by_snr, yerr=ra_std_by_snr, fmt='o', color='g', ecolor='g', capsize=5)
-        rax.set_xscale('log')
-        rax.set_title('Difference in RA vs SNR')
-        rax.set_ylabel('Difference in RA')
-        rax.set_xlabel('True SNR')
-    if decs_by_snr:
-        dfig, dax = plt.subplots()
-        dax.errorbar(snr_vals, decs_by_snr, yerr=dec_std_by_snr, fmt='o', color='r', ecolor='r', capsize=5)
-        dax.set_xscale('log')
-        dax.set_title('Difference in Dec vs SNR')
-        dax.set_ylabel('Difference in Dec')
-        dax.set_xlabel('True SNR')
-    # if sigmas_by_snr:
-    #     sfig, sax = plt.subplots()
-    #     sax.errorbar(snr_vals_for_sigma, sigmas_by_snr, yerr=sigma_std_by_snr, fmt='o', color='c', ecolor='c', capsize=5)
-    #     sax.set_xscale('log')
-    #     sax.set_title('Average Sigma vs SNR')
-    if points_by_snr:
-        ptsfig, ptsax = plt.subplots()
-        ptsax.errorbar(snr_vals, points_by_snr, yerr=point_std_by_snr, fmt='o', color='k', ecolor='k', capsize=5)
-        ptsax.set_xscale('log')
-        ptsax.set_title('Average Points vs SNR')
-        ptsax.set_ylabel('Average Points')
-        ptsax.set_xlabel('True SNR')
+#     if peaks_by_snr:
+#         pfig, pax = plt.subplots()
+#         snr_measured = [peak/noise for peak in peaks_by_snr]
+#         snr_std = [std/noise for std in peak_std_by_snr]
+#         pax.errorbar(snr_vals, snr_measured, yerr=snr_std, fmt='o', color='b', ecolor='b', capsize=5)
+#         pax.set_xscale('log')
+#         pax.set_title('Difference in SNR vs True SNR')
+#         pax.set_ylabel('Difference in SNR')
+#         pax.set_xlabel('True SNR')
+#     if ras_by_snr:
+#         rfig, rax = plt.subplots()
+#         rax.errorbar(snr_vals, ras_by_snr, yerr=ra_std_by_snr, fmt='o', color='g', ecolor='g', capsize=5)
+#         rax.set_xscale('log')
+#         rax.set_title('Difference in RA vs SNR')
+#         rax.set_ylabel('Difference in RA')
+#         rax.set_xlabel('True SNR')
+#     if decs_by_snr:
+#         dfig, dax = plt.subplots()
+#         dax.errorbar(snr_vals, decs_by_snr, yerr=dec_std_by_snr, fmt='o', color='r', ecolor='r', capsize=5)
+#         dax.set_xscale('log')
+#         dax.set_title('Difference in Dec vs SNR')
+#         dax.set_ylabel('Difference in Dec')
+#         dax.set_xlabel('True SNR')
+#     # if sigmas_by_snr:
+#     #     sfig, sax = plt.subplots()
+#     #     sax.errorbar(snr_vals_for_sigma, sigmas_by_snr, yerr=sigma_std_by_snr, fmt='o', color='c', ecolor='c', capsize=5)
+#     #     sax.set_xscale('log')
+#     #     sax.set_title('Average Sigma vs SNR')
+#     if points_by_snr:
+#         ptsfig, ptsax = plt.subplots()
+#         ptsax.errorbar(snr_vals, points_by_snr, yerr=point_std_by_snr, fmt='o', color='k', ecolor='k', capsize=5)
+#         ptsax.set_xscale('log')
+#         ptsax.set_title('Average Points vs SNR')
+#         ptsax.set_ylabel('Average Points')
+#         ptsax.set_xlabel('True SNR')
 
-def average_by_width(fits_file, sources, coords, peaks, noise, width_vals=[0.1,0.2,0.5,1,1.5,2,3,4,5], ratios=None, thetas=None, reps_per_width=50):
-    # single source only for now, can be extended to multiple sources in the future
-    pixel = 0.214255908880632
-    image_edge = pixel * 194
-    beam_maj = 1.96
-    peaks_by_width = []
-    peak_std_by_width = []
-    ras_by_width = []
-    ra_std_by_width = []
-    decs_by_width = []
-    dec_std_by_width = []
-    sigmas_by_width = []
-    sigma_std_by_width = []
-    width_vals_for_sigma = []
-    points_by_width = []
-    point_std_by_width = []
+# def average_by_width(fits_file, sources, coords, peaks, noise, width_vals=[0.1,0.2,0.5,1,1.5,2,3,4,5], ratios=None, thetas=None, reps_per_width=50):
+#     # single source only for now, can be extended to multiple sources in the future
+#     pixel = 0.214255908880632
+#     image_edge = pixel * 194
+#     beam_maj = 1.96
+#     peaks_by_width = []
+#     peak_std_by_width = []
+#     ras_by_width = []
+#     ra_std_by_width = []
+#     decs_by_width = []
+#     dec_std_by_width = []
+#     sigmas_by_width = []
+#     sigma_std_by_width = []
+#     width_vals_for_sigma = []
+#     points_by_width = []
+#     point_std_by_width = []
 
-    for w in width_vals:
-        widths = [w]
-        info, vis = generate_synthetic_info_vis(fits_file, sources, peaks, coords, noise, widths, ratios, thetas)
+#     for w in width_vals:
+#         widths = [w]
+#         info, vis = generate_synthetic_info_vis(fits_file, sources, peaks, coords, noise, widths, ratios, thetas)
 
-        all_points = []
-        all_peaks = {}
-        all_ras = {}
-        all_decs = {}
-        all_sigmas = {}
-        num_errors = 0
-        for i in range(reps_per_width):
-            pts = 0
-            result = sim_auto_detect(info, vis, corner_plot=False)[0]
-            try:
-                result = sim_auto_detect(info, vis, corner_plot=False)[0]
-            except:
-                print(f"Error occurred while running simulation for rep {i}")
-                num_errors += 1
-                continue
-            counter = 0
-            gaussians = 0
-            for key, res in result['result'].items():
-                if key not in all_peaks:
-                    all_peaks[key] = []
-                if key not in all_ras:
-                    all_ras[key] = []
-                if key not in all_decs:
-                    all_decs[key] = []
-                src_type = res['type']
-                peak = (float(res['peak'][0][0]), float(res['peak'][0][1]))
-                all_peaks[key].append(peak[0])
-                ra = (float(res['ra'][0][0]), float(res['ra'][0][1]))
-                all_ras[key].append(ra[0])
-                dec = (float(res['dec'][0][0]), float(res['dec'][0][1]))
-                all_decs[key].append(dec[0])
-                if src_type == 'c':
-                    if key not in all_sigmas:
-                        all_sigmas[key] = []
-                    sigma = (float(res['sigma'][0][0]), float(res['sigma'][0][1]))
-                    all_sigmas[key].append(sigma[0])
-                if peak[0] - 3*peak[1] > noise and abs(ra[0]) <= image_edge and abs(dec[0]) <= image_edge: # significant detection and within image bounds
-                    pts += 1
-                if np.sqrt((ra[0]-coords[counter][0])**2 + (dec[0]-coords[counter][1])**2) < beam_maj and abs(peak[0]-peaks[counter]) < 3*noise:
-                    if src_type == 'c':
-                        if widths is not None:
-                            if gaussians <= len(widths):
-                                if abs(sigma[0] - widths[gaussians]) < 3*noise:
-                                    pts += 1
-                                gaussians += 1
-                    else:
-                        pts += 1
-                counter += 1
-            all_points.append(pts)
+#         all_points = []
+#         all_peaks = {}
+#         all_ras = {}
+#         all_decs = {}
+#         all_sigmas = {}
+#         num_errors = 0
+#         for i in range(reps_per_width):
+#             pts = 0
+#             result = sim_auto_detect(info, vis, corner_plot=False)[0]
+#             try:
+#                 result = sim_auto_detect(info, vis, corner_plot=False)[0]
+#             except:
+#                 print(f"Error occurred while running simulation for rep {i}")
+#                 num_errors += 1
+#                 continue
+#             counter = 0
+#             gaussians = 0
+#             for key, res in result['result'].items():
+#                 if key not in all_peaks:
+#                     all_peaks[key] = []
+#                 if key not in all_ras:
+#                     all_ras[key] = []
+#                 if key not in all_decs:
+#                     all_decs[key] = []
+#                 src_type = res['type']
+#                 peak = (float(res['peak'][0][0]), float(res['peak'][0][1]))
+#                 all_peaks[key].append(peak[0])
+#                 ra = (float(res['ra'][0][0]), float(res['ra'][0][1]))
+#                 all_ras[key].append(ra[0])
+#                 dec = (float(res['dec'][0][0]), float(res['dec'][0][1]))
+#                 all_decs[key].append(dec[0])
+#                 if src_type == 'c':
+#                     if key not in all_sigmas:
+#                         all_sigmas[key] = []
+#                     sigma = (float(res['sigma'][0][0]), float(res['sigma'][0][1]))
+#                     all_sigmas[key].append(sigma[0])
+#                 if peak[0] - 3*peak[1] > noise and abs(ra[0]) <= image_edge and abs(dec[0]) <= image_edge: # significant detection and within image bounds
+#                     pts += 1
+#                 if np.sqrt((ra[0]-coords[counter][0])**2 + (dec[0]-coords[counter][1])**2) < beam_maj and abs(peak[0]-peaks[counter]) < 3*noise:
+#                     if src_type == 'c':
+#                         if widths is not None:
+#                             if gaussians <= len(widths):
+#                                 if abs(sigma[0] - widths[gaussians]) < 3*noise:
+#                                     pts += 1
+#                                 gaussians += 1
+#                     else:
+#                         pts += 1
+#                 counter += 1
+#             all_points.append(pts)
 
-        if all_peaks:
-            peaks_by_width.append(np.mean(list(all_peaks.values())))
-            peak_std_by_width.append(np.std(list(all_peaks.values())))
-        if all_ras:
-            ras_by_width.append(np.mean(list(all_ras.values())))
-            ra_std_by_width.append(np.std(list(all_ras.values())))
-        if all_decs:
-            decs_by_width.append(np.mean(list(all_decs.values())))
-            dec_std_by_width.append(np.std(list(all_decs.values())))
-        if all_sigmas:
-            sigmas_by_width.append(np.mean(list(all_sigmas.values())))
-            sigma_std_by_width.append(np.std(list(all_sigmas.values())))
-            width_vals_for_sigma.append(w)
-        points_by_width.append(round(float(np.mean(all_points)),2))
-        point_std_by_width.append(round(float(np.std(all_points)),2))
+#         if all_peaks:
+#             peaks_by_width.append(np.mean(list(all_peaks.values())))
+#             peak_std_by_width.append(np.std(list(all_peaks.values())))
+#         if all_ras:
+#             ras_by_width.append(np.mean(list(all_ras.values())))
+#             ra_std_by_width.append(np.std(list(all_ras.values())))
+#         if all_decs:
+#             decs_by_width.append(np.mean(list(all_decs.values())))
+#             dec_std_by_width.append(np.std(list(all_decs.values())))
+#         if all_sigmas:
+#             sigmas_by_width.append(np.mean(list(all_sigmas.values())))
+#             sigma_std_by_width.append(np.std(list(all_sigmas.values())))
+#             width_vals_for_sigma.append(w)
+#         points_by_width.append(round(float(np.mean(all_points)),2))
+#         point_std_by_width.append(round(float(np.std(all_points)),2))
 
-    if peaks_by_width:
-        pfig, pax = plt.subplots()
-        pax.errorbar(width_vals, peaks_by_width, yerr=peak_std_by_width, fmt='o', color='b', ecolor='b', capsize=5)
-        pax.set_title('Measured Peaks vs True Width')
-    if ras_by_width:
-        rfig, rax = plt.subplots()
-        rax.errorbar(width_vals, ras_by_width, yerr=ra_std_by_width, fmt='o', color='g', ecolor='g', capsize=5)
-        rax.set_title('Average RA vs Width')
-    if decs_by_width:
-        dfig, dax = plt.subplots()
-        dax.errorbar(width_vals, decs_by_width, yerr=dec_std_by_width, fmt='o', color='r', ecolor='r', capsize=5)
-        dax.set_title('Average Dec vs Width')
-    if sigmas_by_width:
-        sfig, sax = plt.subplots()
-        sax.errorbar(width_vals_for_sigma, sigmas_by_width, yerr=sigma_std_by_width, fmt='o', color='c', ecolor='c', capsize=5)
-        sax.set_title('Average Sigma vs Width')
-    if points_by_width:
-        ptsfig, ptsax = plt.subplots()
-        ptsax.errorbar(width_vals, points_by_width, yerr=point_std_by_width, fmt='o', color='k', ecolor='k', capsize=5)
-        ptsax.set_title('Average Points vs Width')
+#     if peaks_by_width:
+#         pfig, pax = plt.subplots()
+#         pax.errorbar(width_vals, peaks_by_width, yerr=peak_std_by_width, fmt='o', color='b', ecolor='b', capsize=5)
+#         pax.set_title('Measured Peaks vs True Width')
+#     if ras_by_width:
+#         rfig, rax = plt.subplots()
+#         rax.errorbar(width_vals, ras_by_width, yerr=ra_std_by_width, fmt='o', color='g', ecolor='g', capsize=5)
+#         rax.set_title('Average RA vs Width')
+#     if decs_by_width:
+#         dfig, dax = plt.subplots()
+#         dax.errorbar(width_vals, decs_by_width, yerr=dec_std_by_width, fmt='o', color='r', ecolor='r', capsize=5)
+#         dax.set_title('Average Dec vs Width')
+#     if sigmas_by_width:
+#         sfig, sax = plt.subplots()
+#         sax.errorbar(width_vals_for_sigma, sigmas_by_width, yerr=sigma_std_by_width, fmt='o', color='c', ecolor='c', capsize=5)
+#         sax.set_title('Average Sigma vs Width')
+#     if points_by_width:
+#         ptsfig, ptsax = plt.subplots()
+#         ptsax.errorbar(width_vals, points_by_width, yerr=point_std_by_width, fmt='o', color='k', ecolor='k', capsize=5)
+#         ptsax.set_title('Average Points vs Width')
