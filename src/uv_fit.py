@@ -185,6 +185,7 @@ def d_model(
 
 def p_p0(
     flux: float,
+    noise_est: float,
     rad_coord: tuple,
     rad_bmaj: float,
     width_p0: float,
@@ -199,6 +200,8 @@ def p_p0(
     ---------
     flux : float
         The total source flux, in Jy.
+    noise_est : float
+        An estimate of the noise in the map, in Jy.
     rad_coord : tuple
         The source coordinate (`ra`, `dec`), where `ra` and `dec` are the
         source position offsets from the field center, in radians.
@@ -228,26 +231,31 @@ def p_p0(
     the point source initial guesses.
     """
     p0 = np.zeros((n_walkers, 3))
+    snr_est = flux / noise_est
     for i in range(n_walkers):
         # Flux.
-        p0[i,0] = np.random.uniform(0.95 * flux, 1.05 * flux)
+        p0[i,0] = np.random.uniform(
+            -noise_est + flux,
+            noise_est + flux,
+        )
 
         # RA.
         p0[i,1] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[0],
-            rad_bmaj / 2 + rad_coord[0]
+            -rad_bmaj / snr_est + rad_coord[0],
+            rad_bmaj / snr_est + rad_coord[0]
         )
 
         # Dec.
         p0[i,2] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[1],
-            rad_bmaj / 2 + rad_coord[1]
+            -rad_bmaj / snr_est + rad_coord[1],
+            rad_bmaj / snr_est + rad_coord[1]
         )
     return p0
 
 
 def c_p0(
     flux: float,
+    noise_est: float,
     rad_coord: tuple,
     rad_bmaj: float,
     width_p0: float,
@@ -262,6 +270,8 @@ def c_p0(
     ---------
     flux : float
         The total source flux, in Jy.
+    noise_est : float
+        An estimate of the noise in the map, in Jy.
     rad_coord : tuple
         The source coordinate (`ra`, `dec`), where `ra` and `dec` are the
         source position offsets from the field center, in radians.
@@ -292,32 +302,37 @@ def c_p0(
     Gaussian source initial guesses.
     """
     p0 = np.zeros((n_walkers, 4))
+    snr_est = flux / noise_est
     for i in range(n_walkers):
         # Flux.
-        p0[i,0] = np.random.uniform(0.95 * flux, 1.05 * flux)
+        p0[i,0] = np.random.uniform(
+            -noise_est + flux,
+            noise_est + flux,
+        )
 
         # RA.
         p0[i,1] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[0],
-            rad_bmaj / 2 + rad_coord[0],
+            -rad_bmaj / snr_est + rad_coord[0],
+            rad_bmaj / snr_est + rad_coord[0],
         )
 
         # Dec.
         p0[i,2] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[1],
-            rad_bmaj / 2 + rad_coord[1]
+            -rad_bmaj / snr_est + rad_coord[1],
+            rad_bmaj / snr_est + rad_coord[1]
         )
 
         # Width (sigma).
         p0[i,3] = np.random.uniform(
-            0.8 * width_p0,
-            1.2 * width_p0,
+            0.97 * width_p0,
+            1.03 * width_p0,
         )
     return p0
 
 
 def g_p0(
     flux: float,
+    noise_est: float,
     rad_coord: tuple,
     rad_bmaj: float,
     width_p0: float,
@@ -333,6 +348,8 @@ def g_p0(
     ---------
     flux : float
         The total source flux, in Jy.
+    noise_est : float
+        An estimate of the noise in the map, in Jy.
     rad_coord : tuple
         The source coordinate (`ra`, `dec`), where `ra` and `dec` are the
         source position offsets from the field center, in radians.
@@ -359,49 +376,51 @@ def g_p0(
     Assumes square pixels in the image domain.
     """
     p0 = np.zeros((n_walkers, 6))
+    snr_est = flux / noise_est
     for i in range(n_walkers):
         # Flux.
-        p0[i,0] = np.random.uniform(0.95 * flux, 1.05 * flux)
+        p0[i,0] = np.random.uniform(
+            -noise_est + flux,
+            noise_est + flux,
+        )
 
         # RA.
         p0[i,1] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[0],
-            rad_bmaj / 2 + rad_coord[0]
+            -rad_bmaj / snr_est + rad_coord[0],
+            rad_bmaj / snr_est + rad_coord[0]
         )
 
         # Dec.
         p0[i,2] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[1],
-            rad_bmaj / 2 + rad_coord[1],
+            -rad_bmaj / snr_est + rad_coord[1],
+            rad_bmaj / snr_est + rad_coord[1],
         )
 
         # Width (sigma).
         p0[i,3] = np.random.uniform(
-            0.8 * width_p0,
-            1.2 * width_p0
+            0.97 * width_p0,
+            1.03 * width_p0
         )
 
         # Ratio.
-        p0[i,4] = np.random.uniform(ratio_p0 - 0.15, ratio_p0 + 0.15)
-        if p0[i,4] <= 0:  # Avoid zero or negative ratio.
-            p0[i,4] = 1e-3
-        elif p0[i,4] > 1:  # Cap ratio at one.
-            p0[1,4] = 1
-
-        # Theta.
-        p0[i,5] = np.random.uniform(
-            theta_p0 - np.pi / 15,
-            theta_p0 + np.pi / 15,
+        ratio_min = max(1e-3, ratio_p0 - 0.03)  # Avoid zero or negative ratio.
+        ratio_max = min(1.0, ratio_p0 + 0.03)
+        p0[i,4] = np.random.uniform(
+            ratio_min, ratio_max
         )
-        if p0[i,5] < -np.pi / 2:  # Set floor of angle at -pi/2 radians.
-            p0[1,4] = -np.pi / 2
-        elif p0[i,5] > np.pi / 2:  # Cap angle at pi/2 radians.
-            p0[i,5] = np.pi / 2
+
+        # Angle.
+        angle_p0 = np.random.uniform(
+            theta_p0 - np.pi/15,
+            theta_p0 + np.pi/15
+        )
+        p0[i,5] = ((angle_p0 + np.pi/2) % np.pi) - np.pi/2
     return p0
 
 
 def d_p0(
     flux: float,
+    noise_est: float,
     rad_coord: tuple,
     rad_bmaj: float,
     width_p0: float,
@@ -416,6 +435,8 @@ def d_p0(
     ---------
     flux : float
         The total source flux, in Jy.
+    noise_est : float
+        An estimate of the noise in the map, in Jy.
     rad_coord : tuple
         The source coordinate (`ra`, `dec`), where `ra` and `dec` are the
         source position offsets from the field center, in radians.
@@ -441,41 +462,46 @@ def d_p0(
     Assumes square pixels in the image domain.
     """
     p0 = np.zeros((n_walkers, 6))
+    snr_est = flux / noise_est
     for i in range(n_walkers):
         # Flux.
-        p0[i,0] = np.random.uniform(0.95 * flux, 1.05 * flux)
+        p0[i,0] = np.random.uniform(
+            -noise_est + flux,
+            noise_est + flux,
+        )
 
         # RA.
         p0[i,1] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[0],
-            rad_bmaj / 2 + rad_coord[0],
+            -rad_bmaj / snr_est + rad_coord[0],
+            rad_bmaj / snr_est + rad_coord[0],
         )
 
         # Dec.
         p0[i,2] = np.random.uniform(
-            -rad_bmaj / 2 + rad_coord[1],
-            rad_bmaj / 2 + rad_coord[1],
+            -rad_bmaj / snr_est + rad_coord[1],
+            rad_bmaj / snr_est + rad_coord[1],
         )
 
         # Width (radius).
-        p0[i,3] = np.random.uniform(0.8 * width_p0, 1.2 * width_p0)
+        p0[i,3] = np.random.uniform(
+            0.97 * width_p0,
+            1.03 * width_p0,
+        )
 
         # Ratio.
-        p0[i,4] = np.random.uniform(ratio_p0 - 0.15, ratio_p0 + 0.15)
-        if p0[i,4] <= 0:  # Avoid zero or negative ratio.
-            p0[i,4] = 1e-3
-        elif p0[i,4] > 1:  # Cap ratio at one.
-            p0[1,4] = 1
+        ratio_min = max(1e-3, ratio_p0 - 0.03)  # Avoid zero or negative ratio.
+        ratio_max = min(1.0, ratio_p0 + 0.03)
+        p0[i,4] = np.random.uniform(
+            ratio_min,
+            ratio_max,
+        )
 
         # Angle.
-        p0[i,5] = np.random.uniform(
-            theta_p0 - np.pi / 15,
-            theta_p0 + np.pi / 15,
+        angle_p0 = np.random.uniform(
+            theta_p0 - np.pi/15,
+            theta_p0 + np.pi/15
         )
-        if p0[i,5] < -np.pi/2:  # Set floor of angle -pi/2 radians.
-            p0[1,4] = -np.pi/2
-        elif p0[i,5] > np.pi/2:  # Cap angle at pi/2 radians.
-            p0[i,5] = np.pi/2
+        p0[i,5] = ((angle_p0 + np.pi/2) % np.pi) - np.pi/2
     return p0
 
 
@@ -508,56 +534,31 @@ def all_p1(
     p1 = np.zeros((n_walkers, n_params))
     for i in range(n_walkers):
         for j in range(n_params):
-            # Ensure non-negative width parameter and ratio.
-            if j in [3, 4]:
+            if j == 3:
+                # Ensure non-negative width parameter.
                 p1[i,j] = np.random.uniform(
-                    max(-2 * med_sd[j][1] + med_sd[j][0], 0),
-                    2 * med_sd[j][1] + med_sd[j][0]
+                    max(-med_sd[j][1] + med_sd[j][0], 0),
+                    med_sd[j][1] + med_sd[j][0]
                 )
-                if j == 4:
-                    if p1[i,j] == 0:
-                        p1[i,j] = 1e-3  # Avoid zero ratio.
-                    if p1[i,j] > 1:
-                        p1[i,j] = 1  # Cap ratio at one.
+            elif j == 4:
+                # Avoid zero ratio and cap ratio at one.
+                p1[i,j] = np.random.uniform(
+                    max(-med_sd[j][1] + med_sd[j][0], 1e-3),
+                    min(med_sd[j][1] + med_sd[j][0], 1)
+                )
 
-            # Perform some more detailed analysis if the angle did not seem to
-            # fit well (standard deviation greater than 10 degrees).
-            elif j == 5 and med_sd[j][1] > 10 * np.pi / 180:
-                vis_theta_samples = [params[j] for params in chain]
-                neg_vis_thetas = [
-                    theta for theta in vis_theta_samples if theta < 0
-                ]
-                pos_vis_thetas = [
-                    theta for theta in vis_theta_samples if theta >= 0
-                ]
-                neg_med = np.median(neg_vis_thetas) if neg_vis_thetas else None
-                pos_med = np.median(pos_vis_thetas) if pos_vis_thetas else None
-                if neg_med is not None and pos_med is not None:
-                    if abs(abs(neg_med) - pos_med) < 10 * np.pi / 180:
-                        # Suggests a clustering near the bounds of -pi/2 and
-                        # pi/2. Since -pi/2 and pi/2 are physically equivalent,
-                        # guess -pi/2 to encourage convergence during the next
-                        # fit.
-                        theta_p0 = -np.pi / 2
-                    else:
-                        theta_p0 = np.median(vis_theta_samples)
-                    # Prevent guesses below -pi/2.
-                    p1[i,j] = np.random.uniform(
-                        max(theta_p0 - np.pi / 36, -np.pi / 2),
-                        theta_p0 + np.pi / 36
-                    )
-                # If all samples were between -pi/2 and 0 or between 0 and
-                # pi/2, then the poor convergence may not have been a result
-                # of clustering near the bounds. Then we simply try again.
-                else:
-                    p1[i,j] = np.random.uniform(
-                        -2 * med_sd[j][1] + med_sd[j][0],
-                        2 * med_sd[j][1] + med_sd[j][0]
-                    )
+            elif j == 5:
+                # Handle angle wrapping.
+                angle_p0 = np.random.uniform(
+                    -med_sd[j][1] + med_sd[j][0] ,
+                    med_sd[j][1] + med_sd[j][0]
+                )
+                p1[i,j] = ((angle_p0 + np.pi/2) % np.pi) - np.pi/2
+
             else:
                 p1[i,j] = np.random.uniform(
-                    -2 * med_sd[j][1] + med_sd[j][0],
-                    2 * med_sd[j][1] + med_sd[j][0]
+                    -med_sd[j][1] + med_sd[j][0],
+                    med_sd[j][1] + med_sd[j][0]
                 )
     return p1
 
@@ -565,6 +566,9 @@ def all_p1(
 def p_prior(
     params: npt.ArrayLike,
     vis_priors: npt.ArrayLike,
+    positive_flux: bool = True,
+    reasonable_width: bool = True,
+    pb_fwhm: float | None = None,
 ) -> float:
     """
     Find the contribution of the priors on the log probability of parameter
@@ -585,6 +589,14 @@ def p_prior(
         corresponds to the maximum value. If the array-like object for the
         parameter is a tuple, then the endpoint(s) are not inclusive. If the
         array-like object is a list, then the endpoint(s) are inclusive.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior.
+    reasonable_width : bool, optional
+        Whether to enfore that all extended sources should have a FWHM (if
+        Gaussian) or diameter (if disk) less than or equal to 2 primary beam
+        FWHMs.
+    pb_fwhm : float | None, optional
+        The full width at half maximum of the primary beam, in radians.
 
     Returns
     -------
@@ -592,8 +604,23 @@ def p_prior(
         The contribution of the priors on the log probability of the given
         parameters.
         0 if the parameters are within the priors and -np.inf if not.
+
+    Notes
+    -----
+    `reasonable_width` is unused here but is retained for consistency with
+    other prior functions.
     """
     flux, ra, dec = params
+    if positive_flux:
+        if flux <= 0:
+            return -np.inf
+
+    # Assume that the source is within 2 primary beam FWHMs of the center.
+    if pb_fwhm is not None:
+        distance = np.sqrt(ra**2 + dec**2)
+        if distance > 2 * pb_fwhm:
+            return -np.inf
+
     if vis_priors is not None:
         flux_priors = vis_priors[0]
         ra_priors = vis_priors[1]
@@ -635,6 +662,9 @@ def p_prior(
 def c_prior(
     params: npt.ArrayLike,
     vis_priors: npt.ArrayLike,
+    positive_flux: bool = True,
+    reasonable_width: bool = True,
+    pb_fwhm: float | None = None,
 ) -> float:
     """
     Find the contribution of the priors on the log probability of parameter
@@ -657,6 +687,14 @@ def c_prior(
         If the array-like object for the parameter is a tuple, then the
         endpoint(s) are not inclusive. If the array-like object is a list, then
         the endpoint(s) are inclusive.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior.
+    reasonable_width : bool, optional
+        Whether to enfore that all extended sources should have a FWHM (if
+        Gaussian) or diameter (if disk) less than or equal to 2 primary beam
+        FWHMs.
+    pb_fwhm : float | None, optional
+        The full width at half maximum of the primary beam, in radians.
 
     Returns
     -------
@@ -666,6 +704,19 @@ def c_prior(
         0 if the parameters are within the priors and -np.inf if not.
     """
     flux, ra, dec, sigma = params
+    if positive_flux:
+        if flux <= 0:
+            return -np.inf
+
+    # Assume that the source is within 2 primary beam FWHMs of the center.
+    if pb_fwhm is not None:
+        distance = np.sqrt(ra**2 + dec**2)
+        if distance > 2 * pb_fwhm:
+            return -np.inf
+        if reasonable_width:
+            if sigma > pb_fwhm:
+                return -np.inf
+
     # Hardcode the requirement that the width parameter of a source should be
     # positive.
     if sigma <= 0:
@@ -723,6 +774,9 @@ def c_prior(
 def g_prior(
     params: npt.ArrayLike,
     vis_priors: npt.ArrayLike,
+    positive_flux: bool = True,
+    reasonable_width: bool = True,
+    pb_fwhm: float | None = None,
 ) -> float:
     """
     Find the contribution of the priors on the log probability of parameter
@@ -748,6 +802,14 @@ def g_prior(
         parameter corresponds to the maximum value. If the array-like object
         for the parameter is a tuple, then the endpoint(s) are not inclusive.
         If the array-like object is a list, then the endpoint(s) are inclusive.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior.
+    reasonable_width : bool, optional
+        Whether to enfore that all extended sources should have a FWHM (if
+        Gaussian) or diameter (if disk) less than or equal to 2 primary beam
+        FWHMs.
+    pb_fwhm : float | None, optional
+        The full width at half maximum of the primary beam, in radians.
 
     Returns
     -------
@@ -757,6 +819,19 @@ def g_prior(
         0 if the parameters are within the priors and -np.inf if not.
     """
     flux, ra, dec, sigma, ratio, vis_theta = params
+    if positive_flux:
+        if flux <= 0:
+            return -np.inf
+
+    # Assume that the source is within 2 primary beam FWHMs of the center.
+    if pb_fwhm is not None:
+        distance = np.sqrt(ra**2 + dec**2)
+        if distance > 2 * pb_fwhm:
+            return -np.inf
+        if reasonable_width:
+            if sigma > pb_fwhm:
+                return -np.inf
+
     # Hardcode the requirement that the width parameter of a source should be
     # positive.
     if sigma <= 0:
@@ -848,6 +923,9 @@ def g_prior(
 def d_prior(
     params: npt.ArrayLike,
     vis_priors: npt.ArrayLike,
+    positive_flux: bool = True,
+    reasonable_width: bool = True,
+    pb_fwhm: float | None = None,
 ) -> float:
     """
     Find the contribution of the priors on the log probability of parameter
@@ -873,6 +951,14 @@ def d_prior(
         corresponds to the maximum value. If the array-like object for the
         parameter is a tuple, then the endpoint(s) are not inclusive. If the
         array-like object is a list, then the endpoint(s) are inclusive.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior.
+    reasonable_width : bool, optional
+        Whether to enfore that all extended sources should have a FWHM (if
+        Gaussian) or diameter (if disk) less than or equal to 2 primary beam
+        FWHMs.
+    pb_fwhm : float | None, optional
+        The full width at half maximum of the primary beam, in radians.
 
     Returns
     -------
@@ -882,6 +968,19 @@ def d_prior(
         0 if the parameters are within the priors and -np.inf if not.
     """
     flux, ra, dec, r, ratio, vis_theta = params
+    if positive_flux:
+        if flux <= 0:
+            return -np.inf
+
+    # Assume that the source is within 2 primary beam FWHMs of the center.
+    if pb_fwhm is not None:
+        distance = np.sqrt(ra**2 + dec**2)
+        if distance > 2 * pb_fwhm:
+            return -np.inf
+        if reasonable_width:
+            if r > pb_fwhm:
+                return -np.inf
+
     # Hardcode the requirement that the width parameter of a source should be
     # positive.
     if r <= 0:
@@ -1158,6 +1257,9 @@ def log_probability(
     v: float | npt.ArrayLike,
     w: float | npt.ArrayLike,
     min_sep: float,
+    positive_flux: bool = True,
+    reasonable_width: bool = True,
+    pb_fwhm: float | None = None,
 ) -> float:
     """
     Find the log probability of the model, given the priors and visibility
@@ -1191,6 +1293,14 @@ def log_probability(
     min_sep : float
         The minimum separation, in radians, to differentiate two distinct
         sources.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior (on all fitted sources).
+    reasonable_width : bool, optional
+        Whether to enfore that all extended sources should have a FWHM (if
+        Gaussian) or diameter (if disk) less than or equal to 2 primary beam
+        FWHMs.
+    pb_fwhm : float | None, optional
+        The full width at half maximum of the primary beam, in radians.
 
     Returns
     -------
@@ -1221,7 +1331,13 @@ def log_probability(
         source_params = params[start:start+n_params]
         ra_list.append(source_params[1])
         dec_list.append(source_params[2])
-        lp = prior_func(source_params, vis_priors[i])
+        lp = prior_func(
+            source_params,
+            vis_priors[i],
+            positive_flux,
+            reasonable_width,
+            pb_fwhm,
+        )
         if not np.isfinite(lp):
             return -np.inf
         log_prior += lp
@@ -1308,6 +1424,8 @@ def auto_detect(
     clean_output: bool = True,
     corner_plot: bool = True,
     min_sep: float | None = None,
+    positive_flux: bool = True,
+    antenna_diameter: float | None = None,
 ) -> list:
     """
     Fit a given number of point sources to visibility data and summarize the
@@ -1350,6 +1468,10 @@ def auto_detect(
     min_sep : float | None, optional
         The minimum separation, in radians, to differentiate two distinct
         sources.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior (on all fitted sources).
+    antenna_diameter : float | None, optional
+        The mean antenna diameter, in meters.
 
     Returns
     -------
@@ -1452,6 +1574,13 @@ def auto_detect(
     if min_sep is None:
         min_sep = rad_bmaj / 10
 
+    # Estimate primary beam FWHM (Gaussian approximation).
+    c = 299792458.0
+    wavelengths = c / np.mean(freq)
+    pb_fwhm = None
+    if antenna_diameter is not None:
+        pb_fwhm = 1.02 * wavelengths / antenna_diameter
+
     # For auto-detection, we do not impose additional priors, for generality,
     # simplicity, and speed.
     vis_priors = [
@@ -1535,6 +1664,8 @@ def auto_detect(
             v,
             w,
             min_sep,
+            positive_flux,
+            pb_fwhm,
         )
     )
     # Run the sampler for a bit to get an estimate for the autocorrelation
@@ -1697,6 +1828,8 @@ def best_auto_detect(
     corner_plot: bool = True,
     min_sep: float | None = None,
     only_best: bool = True,
+    positive_flux: bool = True,
+    antenna_diameter: float | None = None,
 ) -> list:
     """
     Fit visibility data from a FITS file to a given number of point sources or
@@ -1722,6 +1855,10 @@ def best_auto_detect(
         sources.
     only_best : bool, optional
         Whether to only return the best result.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior (on all fitted sources).
+    antenna_diameter : float | None, optional
+        The mean antenna diameter, in meters.
 
     Returns
     -------
@@ -1935,6 +2072,8 @@ def best_auto_detect(
                 info=info,
                 clean_output=clean_output,
                 corner_plot=corner_plot,
+                positive_flux=positive_flux,
+                antenna_diameter=antenna_diameter,
             )
             if temp:
                 if only_best:
@@ -1953,6 +2092,8 @@ def best_auto_detect(
             clean_output=clean_output,
             corner_plot=corner_plot,
             min_sep=min_sep,
+            positive_flux=positive_flux,
+            antenna_diameter=antenna_diameter
         )
 
     if results:
@@ -1993,7 +2134,7 @@ def estimate_beam_axes(
     moment_mtx = np.array(
         [[uu_moment, uv_moment], [uv_moment, vv_moment]]
     )
-    eigvals = np.sort(np.linalg.eigvals(moment_mtx))
+    eigvals = np.sort(np.linalg.eigvalsh(moment_mtx))
     beam_axes = (
         np.sqrt(2 * np.log(2))
         / (np.pi * np.sqrt(eigvals))
@@ -2014,10 +2155,13 @@ def uv_fit_no_image(
     priors: list | None = None,
     clean_output: bool = True,
     corner_plot: bool = True,
-    additional_runs: int = 2,
+    additional_runs: int = 1,
     extreme_case_check: bool = True,
     min_sep: float | None = None,
     use_image_guess : bool = False,
+    positive_flux: bool = True,
+    reasonable_width: bool = True,
+    antenna_diameter: float | None = None,
 ) -> list:
     """
     Fit visibility data from a FITS file to a model of a given source type or
@@ -2123,6 +2267,14 @@ def uv_fit_no_image(
     use_image_guess : bool, optional
         Whether to use the image domain fitting results as initial guesses for
         flux, RA, and dec in the visibility fitting.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior (on all fitted sources).
+    reasonable_width : bool, optional
+        Whether to enfore that all extended sources should have a FWHM (if
+        Gaussian) or diameter (if disk) less than or equal to 2 primary beam
+        FWHMs.
+    antenna_diameter : float | None, optional
+        The mean antenna diameter, in meters.
 
     Returns
     -------
@@ -2460,6 +2612,16 @@ def uv_fit_no_image(
     im = np.array(im)
     w = np.array(w)
 
+    # Estimate the noise in the map.
+    noise_est = 1 / np.sqrt(np.sum(w))
+
+    # Estimate primary beam FWHM (Gaussian approximation).
+    c = 299792458.0
+    wavelengths = c / np.mean(freq_bin)
+    pb_fwhm = None
+    if antenna_diameter is not None:
+        pb_fwhm = 1.02 * wavelengths / antenna_diameter
+
     # Extract beam information from info, if it exists.
     if info:
         cunit1 = info['CUNIT1']
@@ -2728,6 +2890,7 @@ def uv_fit_no_image(
             if i == 0:
                 p0 = SOURCE_TYPES[source][1](
                     flux_p0,
+                    noise_est,
                     rad_coord,
                     rad_bmaj,
                     width_p0,
@@ -2738,6 +2901,7 @@ def uv_fit_no_image(
             else:
                 mini_p0 = SOURCE_TYPES[source][1](
                     flux_p0,
+                    noise_est,
                     rad_coord,
                     rad_bmaj,
                     width_p0,
@@ -2777,6 +2941,9 @@ def uv_fit_no_image(
                 v,
                 w,
                 min_sep,
+                positive_flux,
+                reasonable_width,
+                pb_fwhm,
             )
         )
         try:
@@ -2829,6 +2996,7 @@ def uv_fit_no_image(
             })
             continue
         chain = sampler.get_chain(discard = int_tau * 10, flat=True)
+
         log_probs = sampler.get_log_prob(discard = int_tau * 10, flat=True)
         max_prob_index = np.argmax(log_probs)
 
@@ -2921,6 +3089,7 @@ def uv_fit_no_image(
                     if i == 0:
                         p1 = SOURCE_TYPES[source][1](
                             flux_p1,
+                            noise_est,
                             rad_coord,
                             rad_bmaj,
                             width_p1,
@@ -2931,6 +3100,7 @@ def uv_fit_no_image(
                     else:
                         mini_p1 = SOURCE_TYPES[source][1](
                             flux_p1,
+                            noise_est,
                             rad_coord,
                             rad_bmaj,
                             width_p1,
@@ -2985,6 +3155,9 @@ def uv_fit_no_image(
                     v,
                     w,
                     min_sep,
+                    positive_flux,
+                    reasonable_width,
+                    pb_fwhm,
                 )
             )
             try:
@@ -3163,6 +3336,8 @@ def uv_fit_no_image(
             additional_runs=additional_runs,
             extreme_case_check=False,
             use_image_guess=False,
+            positive_flux=positive_flux,
+            antenna_diameter=antenna_diameter,
         )
 
         # Subcase: very resolved disk.
@@ -3185,6 +3360,8 @@ def uv_fit_no_image(
             additional_runs=additional_runs,
             extreme_case_check=False,
             use_image_guess=False,
+            positive_flux=positive_flux,
+            antenna_diameter=antenna_diameter,
         )
 
         # Case: brightest source is a point source.
@@ -3208,6 +3385,8 @@ def uv_fit_no_image(
                 additional_runs=additional_runs,
                 extreme_case_check=False,
                 use_image_guess=False,
+                positive_flux=positive_flux,
+                antenna_diameter=antenna_diameter,
             )
 
         # Compare BICs of these extreme cases to BICs of the other results.
@@ -3334,7 +3513,7 @@ def uv_fit_no_image(
                         )
                         for sigma in sigmas(width_chain)
                     ])
-                    source_result['sigma'] = (
+                    source_result['width'] = (
                         round_tuple(
                             (
                                 float(
@@ -3355,6 +3534,21 @@ def uv_fit_no_image(
                     )
                     if source_type == 'd':
                         del source_result['r']
+                    else:
+                        del source_result['sigma']
+                        # Convert from sigma to HWHM.
+                        hwhm_tuple = tuple(
+                            val * np.sqrt(2 * np.log(2))
+                            for val in list(source_result['width'][0])
+                        )
+                        hwhm_sigmas = tuple(
+                            ws * np.sqrt(2 * np.log(2))
+                            for ws in list(source_result['width'][1])
+                        )
+                        source_result['width'] = (
+                            hwhm_tuple,
+                            hwhm_sigmas,
+                        )
 
                 # Convert visibility angle to image angle in degrees.
                 # Convert sigma and ratio into major and minor axes.
@@ -3362,13 +3556,13 @@ def uv_fit_no_image(
                     theta_chain = source_chain[:, 5]
                     vis_theta_sigmas = sigmas(theta_chain)
                     theta_sigmas = [
-                        theta * 180/np.pi + 90 for theta in vis_theta_sigmas
+                        theta * 180 / np.pi + 90 for theta in vis_theta_sigmas
                     ]
                     uvis_theta = ufloat(
                         source_result['vis_theta'][0],
                         source_result['vis_theta'][1]
                     )
-                    uimg_theta = (uvis_theta * (180/np.pi))
+                    uimg_theta = (uvis_theta * (180 / np.pi))
                     # Convert visibility angle to image angle.
                     modded_theta = uimg_theta.n + 90
                     # Put angle back in [-90,90] range, if needed.
@@ -3387,30 +3581,30 @@ def uv_fit_no_image(
                     )
 
                     uwidth_maj = ufloat(
-                        source_result['sigma'][0][0],
-                        source_result['sigma'][0][1]
+                        2 * source_result['width'][0][0],  # FHWM or diameter.
+                        2 * source_result['width'][0][1]
                     )
                     uratio = ufloat(
                         source_result['ratio'][0],
                         source_result['ratio'][1]
                     )
                     uwidth_min = uwidth_maj * uratio
-                    del source_result['sigma']
-                    del source_result['ratio']
                     source_result['major_axis'] = (
                         round_tuple((uwidth_maj.n, uwidth_maj.s)),
                         tuple([
-                            float(sigfig.round(width, sigfigs=3))
-                            for width in width_sigmas
+                            float(sigfig.round(2 * width, sigfigs=3))
+                            for width in source_result['width'][1]
                         ])
                     )
                     source_result['minor_axis'] = (
                         round_tuple((uwidth_min.n, uwidth_min.s)),
                         tuple([
-                            float(sigfig.round(width * uratio.n, sigfigs=3))
-                            for width in width_sigmas
+                            float(sigfig.round(2 * width * uratio.n, sigfigs=3))
+                            for width in source_result['width'][1]
                         ])
                     )
+                    del source_result['width']
+                    del source_result['ratio']
 
                 del source_result['best']
 
@@ -3466,10 +3660,12 @@ def uv_fit_with_image(
     priors: list | None = None,
     clean_output: bool = True,
     corner_plot: bool = True,
-    additional_runs: int = 2,
+    additional_runs: int = 0,
     extreme_case_check: bool = True,
     min_sep: float | None = None,
     use_image_guess: bool = True,
+    positive_flux: bool = True,
+    antenna_diameter: float | None = None
 ) -> list:
     """
     Fit visibility data from a FITS file to a model of a given source type or
@@ -3543,6 +3739,14 @@ def uv_fit_with_image(
     use_image_guess : bool, optional
         Whether to use the image domain fitting results as initial guesses for
         the visibility fitting.
+    positive_flux : bool, optional
+        Whether to enforce a positive flux prior (on all fitted sources).
+    reasonable_width : bool, optional
+        Whether to enfore that all extended sources should have a FWHM (if
+        Gaussian) or diameter (if disk) less than or equal to 2 primary beam
+        FWHMs.
+    antenna_diameter : float | None, optional
+        The mean antenna diameter, in meters.
 
     Returns
     -------
@@ -3810,8 +4014,6 @@ def uv_fit_with_image(
         extreme_case_check=extreme_case_check,
         min_sep=min_sep,
         use_image_guess=use_image_guess,
+        positive_flux=positive_flux,
+        antenna_diameter=antenna_diameter,
     )
-
-
-# TODO: default guesses
-# TODO: fit fluxes and report fluxes
