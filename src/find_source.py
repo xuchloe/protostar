@@ -4,6 +4,7 @@ from scipy.optimize import curve_fit
 from scipy.stats import norm, median_abs_deviation
 from astropy.coordinates import Angle
 import astropy.units as u
+from astropy.wcs import WCS
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 import matplotlib.ticker as ticker
@@ -14,43 +15,6 @@ import math
 
 _RMS_UNCERT_SIGMA = 5
 _RMS_UNCERT_SAMPLES = 100
-
-def _fits_data_index(fits_file: str | Path) -> int:
-    """Return the index of the first HDU containing image data.
-
-    Parameters
-    ----------
-    fits_file : str | Path
-        The path to the FITS file.
-
-    Returns
-    -------
-    int
-        The index of the first HDU whose `data` attribute is not `None`.
-
-    Raises
-    ------
-    OSError
-        If the FITS file cannot be opened.
-    ValueError
-        If the FITS file contains no HDU with data.
-    """
-    fits_file = Path(fits_file)
-    try:
-        with fits.open(fits_file) as hdulist:
-            # Iterate through the HDUs until one containing data is found.
-            # Assume the first HDU with data contains the image.
-            for file_index, hdu in enumerate(hdulist):
-                # Make sure this index contains image data.
-                if hdu.is_image and hdu.data is not None:
-                        return file_index
-    except OSError as err:
-        raise OSError(
-            f"Unable to open FITS file: {fits_file}"
-            ) from err
-    raise ValueError(
-        f"No HDU containing image data found in {fits_file}."
-        )
 
 def _gaussian_2d(
     coord: tuple,
@@ -81,7 +45,9 @@ def _gaussian_2d(
         The Gaussian evaluated at the given coordinates.
     """
     x, y = coord
-    return amp * np.exp(-((x - mu_x) ** 2 + (y - mu_y) ** 2) / (2 * sigma ** 2))
+    return (
+        amp * np.exp(-((x - mu_x) ** 2 + (y - mu_y) ** 2) / (2 * sigma ** 2))
+    )
 
 
 def _region_stats(
@@ -98,8 +64,7 @@ def _region_stats(
     Parameters
     ----------
     fits_file : str | Path
-        The path of the FITS file that contains the image. Image data must be
-        a 3D array containing a 2D image.
+        The path of the FITS file that contains the image.
     radius : list
         Sequence of radii, in arcseconds, corresponding to each center
         coordinate.
@@ -114,7 +79,8 @@ def _region_stats(
     gaussian : bool, optional
         Whether to use a 2D Gaussian fit to estimate the true maximum flux and
         its corresponding coordinates.
-        If `False`, the brightest pixel is returned without subpixel refinement.
+        If `False`, the brightest pixel is returned without subpixel
+        refinement.
     internal : bool, optional
         Determines the fitting window used for Gaussian refinement.
         If `True`, a 5x5 pixel neighborhood is used. Otherwise, a 3x3
@@ -129,7 +95,7 @@ def _region_stats(
     dict
         Dictionary with the following keys:
         `peak` : float
-            Peak flux density in Jy.
+            Peak intensity in Jy/beam.
         `field_center` : tuple of 2 float
             Image center in pixel coordinates.
         `peak_coord` : tuple of 2 float
@@ -137,7 +103,7 @@ def _region_stats(
             returned if Gaussian fitting is not performed or fails; subpixel
             coordinates are returned if Gaussian fitting succeeds.
         `rms` : float
-            RMS of the region, in Jy.
+            RMS of the region, in Jy/beam.
         `beam_area` : float
             The image's beam area, in arcsec^2.
         `x_axis` : float
@@ -153,27 +119,23 @@ def _region_stats(
         `n_excl_meas` : float
             Estimated number of independent beam areas excluded by the mask.
         `mad` : float
-            The median absolute deviation of the image flux density, in Jy.
+            The median absolute deviation of the image intensity, in Jy/beam.
         `sd_mad` : float
-            The standard deviation, as estimated by the MAD, of the image flux
-            density, in Jy.
+            The standard deviation, as estimated by the MAD, of the image
+            intensity, in Jy/beam.
         `neg_peak` : float | None
-            Most negative pixel flux density, in Jy, in the image.
+            Most negative pixel intensity, in Jy/beam, in the image.
             `None` if no negative pixel values are present.
         `neg_peak_rms_val` : float | None
-            The RMS, in Jy, for which the expected number of independent noise
-            measurements, over the entire image, less than or equal to the flux
-            density of the image's most negative pixel is one.
+            The RMS, in Jy/beam, for which the expected number of independent
+            noise measurements, over the entire image, less than or equal to
+            the intensity of the image's most negative pixel is one.
             `None` if no negative pixel values are present.
 
     Raises
     ------
     OSError
         If the FITS file cannot be opened.
-    ValueError
-        If FITS image data is not a 3D array containing a 2D image, ir `radius`
-        is an empty list, if `center` and `radius` have different lengths, or
-        if the applied mask contains no pixels.
 
     Notes
     -----
@@ -202,26 +164,20 @@ def _region_stats(
                 f"'center' and 'radius' must have the same length. "
                 f"(got {len(center)} and {len(radius)})."
             )
-    i = _fits_data_index(fits_file)
 
     try:
         with fits.open(fits_file) as hdulist:
-            image_hdu = hdulist[i]
+            image_hdu = hdulist[0]
             data = image_hdu.data
     except OSError as err:
         raise OSError(f'Unable to open {fits_file}') from err
 
-    if data.ndim != 3 or data.shape[0] != 1:
-        raise ValueError(
-            "FITS image data must be a 3D array containing a 2D image."
-        )
-
     # Record the most negative pixel value for image diagnostics.
-    neg_peak = float(np.min(data[0]))
+    neg_peak = float(np.min(data[0][0]))
     if neg_peak >= 0:
         neg_peak = None
 
-    flat_data = data[0].flatten()
+    flat_data = data[0][0].flatten()
 
     mad = float(median_abs_deviation(flat_data))
     # Convert the MAD to an equivalent Gaussian standard deviation.
@@ -231,7 +187,7 @@ def _region_stats(
     y_dim = image_hdu.header['NAXIS2']
 
     x_dist_array = np.tile(np.arange(x_dim), (y_dim, 1))
-    y_dist_array = x_dist_array.T
+    y_dist_array = np.tile(np.arange(y_dim), (x_dim, 1)).T
 
     # Keep center pixel coordinates if specified or set to default if
     # unspecified.
@@ -260,8 +216,8 @@ def _region_stats(
             * image_hdu.header['BMAJ']
             * image_hdu.header['BMIN']
             * (
-                Angle(1, image_hdu.header['CUNIT1'])
-            * Angle(1, image_hdu.header['CUNIT2'])
+                Angle(1, u.deg)
+            * Angle(1, u.deg)
             / np.log(2)
                 ).to(u.arcsec ** 2)
         ).value
@@ -312,9 +268,9 @@ def _region_stats(
     incl_area = float(mask.sum() * x_cell_size * y_cell_size)
     excl_area = float(np.logical_not(mask).sum() * x_cell_size * y_cell_size)
 
-    masked_data = data[0][mask]
+    masked_data = data[0][0][mask]
 
-    # Get the peak flux density.
+    # Get the peak intensity.
     try:
         peak = float(np.max(masked_data))
     except ValueError:
@@ -326,7 +282,7 @@ def _region_stats(
     # Find the coordinates of the peak.
     # Use the first occurrence within the mask if multiple pixels share the
     # maximum value.
-    peak_pix = np.where(mask & (data[0] == peak))
+    peak_pix = np.where(mask & (data[0][0] == peak))
     peak_x = int(peak_pix[1][0])
     peak_y = int(peak_pix[0][0])
     peak_coord = (peak_x, peak_y)
@@ -334,7 +290,7 @@ def _region_stats(
     # Refine the peak value and location using a bounded 2D Gaussian fit.
     # Use data from a 5x5 region if the peak is internal and if this region
     # fits in the image.
-    data_array = np.array(data[0])
+    data_array = np.array(data[0][0])
     if (
         gaussian
         and internal
@@ -437,8 +393,8 @@ def _expected_exceedances_from_rms_uncertainty(
         from an exclusion region that may differ from the region over which the
         expected number is estimated.
     n_incl_meas : float | None, optional
-        The effective number of independent measurements over which the expected
-        number is evaluated.
+        The effective number of independent measurements over which the
+        expected number is evaluated.
         If `None` or empty, `n_excl_meas` is used.
 
     Returns
@@ -519,24 +475,23 @@ def _statistics_from_rms_uncertainty(
     Parameters
     ----------
     fits_file : str | Path
-        The path of the FITS file that contains the image. Image data must be
-        a 3D array containing a 2D image.
+        The path of the FITS file that contains the image.
     center : list | None, optional
         A list of center coordinates in units of pixels.
         If `None` or empty, field center coordinates are used.
     threshold : float, optional
         The maximum expected number of independent noise measurements, over the
-        internal region, with flux densities greater than or equal to an
-        internal peak for the peak to be considered significant, assuming no
-        source is present in the image.
+        internal region, with intensities greater than or equal to an internal
+        peak for the peak to be considered significant, assuming no source is
+        present in the image.
     radius_buffer : float, optional
         The amount of buffer, in arcsec, to add to the beam FWHM to get the
         initial search radius.
     ext_threshold : float | None, optional
         The maximum expected number of independent noise measurements, over the
-        external region, with flux densities greater than or equal to an
-        external peak for the peak to be considered significant, assuming no
-        source is present in the image.
+        external region, with intensities greater than or equal to an external
+        peak for the peak to be considered significant, assuming no source is
+        present in the image.
         If no value is given, `1e-3`, `1e-6`, or `1e-12` is used, depending on
         the signal-to-noise ratio of the brightest internal peak calculated
         using the initial external-region RMS estimate.
@@ -548,13 +503,13 @@ def _statistics_from_rms_uncertainty(
         `field_center` : tuple of 2 float
             Image center in pixel coordinates.
         `rms_val` : float
-            The estimated RMS, in Jy, of the image, excluding circular
-            neighborhoods around flux densities that were considered to be
+            The estimated RMS, in Jy/beam, of the image, excluding circular
+            neighborhoods around intensities that were considered to be
             significant.
         `mad` : float
-            The median absolute deviation of the image flux density, in Jy.
+            The median absolute deviation of the image intensity, in Jy/beam.
         `sd_mad` : float
-            The standard deviation of image flux density, in Jy, as estimated
+            The standard deviation of image intensity, in Jy/beam, as estimated
             by the MAD.
         `n_incl_meas` : float
             The number of measurements (beams) included in the mask.
@@ -565,17 +520,17 @@ def _statistics_from_rms_uncertainty(
         `incl_radius` : float
             The radius, in arcsec, of the initial inclusion region.
         `neg_peak` : float | None
-            Most negative pixel flux density, in Jy, in the image.
+            Most negative pixel intensity, in Jy/beam, in the image.
             `None` if no negative pixel values are present.
         `neg_peak_rms_val` : float | None
-            The RMS, in Jy, for which the expected number of independent noise
-            measurements, over the entire image, less than or equal to the flux
-            density of the image's most negative pixel is one.
+            The RMS, in Jy/beam, for which the expected number of independent
+            noise measurements, over the entire image, less than or equal to
+            the intensity of the image's most negative pixel is one.
             `None` if no negative pixel values are present.
         `int_peak_val` : list of float
-            The flux density, in Jy, of the brightest internal peak and the
-            flux densities, in Jy, of the remaining significant internal peaks,
-            if these exist.
+            The intensity, in Jy/beam, of the brightest internal peak and the
+            intensities, in Jy/beam, of the remaining significant internal
+            peaks, if these exist.
             Peaks are arranged in decreasing brightness.
         `int_peak_coord` : list of tuple of 2 int or float
             The pixel coordinates of the brightest internal peak and the
@@ -583,7 +538,7 @@ def _statistics_from_rms_uncertainty(
             Peaks are arranged in decreasing brightness.
         `int_exp_exceed` : list of float
             The expected number of independent noise measurements, over the
-            internal region, with flux densities greater than or equal to the
+            internal region, with intensities greater than or equal to the
             brightest internal peak and the remaining significant internal
             peaks, if these exist.
             Peaks are arranged in decreasing brightness.
@@ -594,7 +549,7 @@ def _statistics_from_rms_uncertainty(
             out the significant internal and external sources.
             Peaks are arranged in decreasing brightness.
         `ext_peak_val` : list of float
-            The flux densities, in Jy, of the significant external peaks, if
+            The intensities, in Jy/beam, of the significant external peaks, if
             these exist.
             Peaks are arranged in decreasing brightness.
             Empty if no significant external peaks are found.
@@ -605,7 +560,7 @@ def _statistics_from_rms_uncertainty(
             Empty if no significant external peaks are found.
         `ext_exp_exceed` : list of float
             The expected number of independent noise measurements, over the
-            external region, with flux densities greater than or equal to the
+            external region, with intensities greater than or equal to the
             significant external peaks, if these exist.
             Peaks are arranged in decreasing brightness.
         `ext_snr` : list of float
@@ -615,8 +570,8 @@ def _statistics_from_rms_uncertainty(
             Peaks are arranged in decreasing brightness.
             Empty if no significant external peaks are found.
         `next_ext_peak` : float
-            The flux density, in Jy, of the brightest non-significant external
-            peak.
+            The intensity, in Jy/beam, of the brightest non-significant
+            external peak.
 
     Raises
     ------
@@ -630,31 +585,29 @@ def _statistics_from_rms_uncertainty(
     significant external peaks and excluding circular regions with radii equal
     to the beam FWHM around those peaks. Using the updated RMS estimate, the
     expected number of independent noise measurements, over the internal
-    region, with flux densities greater than or equal to those of internal
-    peaks is then evaluated.
+    region, with intensities greater than or equal to those of internal peaks
+    is then evaluated.
 
     To reduce false detections caused by the point spread function of bright
     sources, empirical thresholds are applied. If external significance
     threshold `ext_threshold` is `None`, it is set to `1e-3`, `1e-6`, or
     `1e-12` depending on whether the SNR of the brightest internal peak is
     below `20`, between `20` and `100`, or at least `100`, respectively.
-    Additional internal peaks are required to have flux densities greater
-    than `1/100` of the brightest internal peak.
+    Additional internal peaks are required to have intensities greater than
+    `1/100` of the brightest internal peak.
 
     Expected numbers are calculated assuming Gaussian statistics.
     """
     fits_file = Path(fits_file)
-
-    i = _fits_data_index(fits_file)
 
     # Open FITS file and extract image HDU.
     # Extract beam information from image HDU. Assume convention where 'BMIN'
     # and 'BMAJ' are recorded in degrees in the FITS header.
     try:
         with fits.open(fits_file) as hdulist:
-            hdu = hdulist[i]
+            hdu = hdulist[0]
             beam_fwhm = float(
-                (Angle(hdu.header['BMAJ'], hdu.header['CUNIT1']))
+                (Angle(hdu.header['BMAJ'], u.deg))
                 .to(u.arcsec).value
             )
     except OSError as err:
@@ -764,6 +717,7 @@ def _statistics_from_rms_uncertainty(
             gaussian=False,
             internal=False
         )
+        coord = ext_stats['peak_coord']
         peak = ext_stats['peak']
         rms = ext_stats['rms']
         n_excl_meas = ext_stats['n_incl_meas']
@@ -784,14 +738,19 @@ def _statistics_from_rms_uncertainty(
                 gaussian=True,
                 internal=False
             )
-            coord = ext_stats['peak_coord']
-            peak = ext_stats['peak']
-            n_excl_meas = ext_stats['n_incl_meas']
-            ext_exp_exceed = _expected_exceedances_from_rms_uncertainty(
-                peak=peak,
-                rms=rms,
-                n_excl_meas=n_excl_meas
-            )
+            # If the fractional difference between the peak value with and
+            # without Gaussian fitting is less than 10%, then the Gaussian
+            # fitting probably returned a reasonable result that we will use.
+            if abs(ext_stats['peak'] - peak) / peak < 0.1:
+                coord = ext_stats['peak_coord']
+                peak = ext_stats['peak']
+                rms = ext_stats['rms']
+                n_excl_meas = ext_stats['n_incl_meas']
+                ext_exp_exceed = _expected_exceedances_from_rms_uncertainty(
+                    peak=peak,
+                    rms=rms,
+                    n_excl_meas=n_excl_meas
+                )
             prob_dict['ext_peak_val'].append(peak)
             prob_dict['ext_peak_coord'].append(coord)
             prob_dict['ext_exp_exceed'].append(ext_exp_exceed)
@@ -805,9 +764,9 @@ def _statistics_from_rms_uncertainty(
 
     prob_dict['rms_val'] = rms
 
-    # Find expected number of independent noise measurements with flux
-    # densities greater than or equal to the first internal peak, using the
-    # updated RMS estimate.
+    # Find expected number of independent noise measurements with intensities
+    # greater than or equal to the first internal peak, using the updated RMS
+    # estimate.
     int_exp_exceed1 = _expected_exceedances_from_rms_uncertainty(
         peak=int_peak1,
         rms=rms,
@@ -865,6 +824,7 @@ def _statistics_from_rms_uncertainty(
             internal=True,
             outer_radius=search_radius
         )
+        int_coord = int_stats['peak_coord']
         int_peak = int_stats['peak']
         int_exp_exceed = _expected_exceedances_from_rms_uncertainty(
             peak=int_peak,
@@ -887,14 +847,18 @@ def _statistics_from_rms_uncertainty(
                 internal=True,
                 outer_radius=search_radius
             )
-            int_coord = int_stats['peak_coord']
-            int_peak = int_stats['peak']
-            int_exp_exceed = _expected_exceedances_from_rms_uncertainty(
-                peak=int_peak,
-                rms=rms,
-                n_excl_meas=n_excl_meas,
-                n_incl_meas=n_incl_meas
-            )
+            # If the fractional difference between the peak value with and
+            # without Gaussian fitting is less than 10%, then the Gaussian
+            # fitting probably returned a reasonable result that we will use.
+            if abs(int_stats['peak'] - int_peak) / int_peak < 0.1:
+                int_coord = int_stats['peak_coord']
+                int_peak = int_stats['peak']
+                int_exp_exceed = _expected_exceedances_from_rms_uncertainty(
+                    peak=int_peak,
+                    rms=rms,
+                    n_excl_meas=n_excl_meas,
+                    n_incl_meas=n_incl_meas
+                )
             prob_dict['int_peak_val'].append(int_peak)
             prob_dict['int_peak_coord'].append(int_coord)
             prob_dict['int_exp_exceed'].append(int_exp_exceed)
@@ -909,8 +873,8 @@ def _statistics_from_rms_uncertainty(
 
 def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
     """Calculate additional significance statistics using RMS estimates derived
-    from the brightest non-significant external peak and the most negative image
-    pixel.
+    from the brightest non-significant external peak and the most negative
+    image pixel.
 
     Parameters
     ----------
@@ -927,13 +891,13 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
         `field_center` : tuple of 2 float
             Image center in pixel coordinates.
         `rms_val` : float
-            The estimated RMS, in Jy, of the image, excluding circular
-            neighborhoods around flux densities that were considered to be
+            The estimated RMS, in Jy/beam, of the image, excluding circular
+            neighborhoods around intensities that were considered to be
             significant.
         `mad` : float
-            The median absolute deviation of the image flux density, in Jy.
+            The median absolute deviation of the image intensity, in Jy/beam.
         `sd_mad` : float
-            The standard deviation of image flux density, in Jy, as estimated
+            The standard deviation of image intensity, in Jy/beam, as estimated
             by the MAD.
         `n_incl_meas` : float
             The number of measurements (beams) included in the mask.
@@ -944,17 +908,17 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
         `incl_radius` : float
             The radius, in arcsec, of the initial inclusion region.
         `neg_peak` : float | None
-            Most negative pixel flux density, in Jy, in the image.
+            Most negative pixel intensity, in Jy/beam, in the image.
             `None` if no negative pixel values are present.
         `neg_peak_rms_val` : float | None
-            The RMS, in Jy, for which the expected number of independent noise
-            measurements, over the entire image, less than or equal to the flux
-            density of the image's most negative pixel is one.
+            The RMS, in Jy/beam, for which the expected number of independent
+            noise measurements, over the entire image, less than or equal to
+            the intensity of the image's most negative pixel is one.
             `None` if no negative pixel values are present.
         `int_peak_val` : list of float
-            The flux density, in Jy, of the brightest internal peak and the
-            flux densities, in Jy, of the remaining significant internal peaks,
-            if these exist.
+            The intensity, in Jy/beam, of the brightest internal peak and the
+            intensities, in Jy/beam, of the remaining significant internal
+            peaks, if these exist.
             Peaks are arranged in decreasing brightness.
         `int_peak_coord` : list of tuple of 2 int or float
             The pixel coordinates of the brightest internal peak and the
@@ -962,7 +926,7 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
             Peaks are arranged in decreasing brightness.
         `int_exp_exceed` : list of float
             The expected number of independent noise measurements, over the
-            internal region, with flux densities greater than or equal to the
+            internal region, with intensities greater than or equal to the
             brightest internal peak and the remaining significant internal
             peaks, if these exist.
             Peaks are arranged in decreasing brightness.
@@ -973,7 +937,7 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
             out the significant internal and external sources.
             Peaks are arranged in decreasing brightness.
         `ext_peak_val` : list of float
-            The flux densities, in Jy, of the significant external peaks, if
+            The intensities, in Jy/beam, of the significant external peaks, if
             these exist.
             Peaks are arranged in decreasing brightness.
             Empty if no significant external peaks are found.
@@ -984,7 +948,7 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
             Empty if no significant external peaks are found.
         `ext_exp_exceed` : list of float
             The expected number of independent noise measurements, over the
-            external region, with flux densities greater than or equal to the
+            external region, with intensities greater than or equal to the
             significant external peaks, if these exist.
             Peaks are arranged in decreasing brightness.
             Empty if no significant external peaks are found.
@@ -996,20 +960,20 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
             Peaks are arranged in decreasing brightness.
             Empty if no significant external peaks are found.
         `next_ext_peak` : float
-            The flux density, in Jy, of the brightest non-significant external
-            peak.
+            The intensity, in Jy/beam, of the brightest non-significant
+            external peak.
         `calc_rms_val` : float
-            The RMS, in Jy, for which the expected number of independent noise
-            measurements, over the external region, greater than or equal to
-            `next_ext_peak` is one.
+            The RMS, in Jy/beam, for which the expected number of independent
+            noise measurements, over the external region, greater than or equal
+            to `next_ext_peak` is one.
         `neg_peak_rms_val` : float | None
-            The RMS, in Jy, for which the expected number of independent noise
-            measurements, over the entire image, less than or equal to the flux
-            density of the image's most negative pixel is one.
+            The RMS, in Jy/beam, for which the expected number of independent
+            noise measurements, over the entire image, less than or equal to
+            the intensity of the image's most negative pixel is one.
             `None` if no negative pixel values are present.
         `calc_ext_exp_exceed` : float
             The expected number of independent noise measurements, over the
-            external region, with flux densities greater than or equal to the
+            external region, with intensities greater than or equal to the
             significant external peaks, if these exist, calculated using the
             more conservative of `calc_rms_val` and `neg_peak_rms_val`, when
             the latter is available.
@@ -1023,7 +987,7 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
             Empty if no significant external peaks are found.
         `calc_int_exp_exceed` : list of float
             The expected number of independent noise measurements, over the
-            internal region, with flux densities greater than or equal to the
+            internal region, with intensities greater than or equal to the
             brightest internal peak and the remaining significant internal
             peaks, if these exist, calculated using the more conservative of
             `calc_rms_val` and `neg_peak_rms_val` when the latter is available.
@@ -1131,19 +1095,19 @@ def summary(
     Parameters
     ----------
     fits_file : str | Path
-        The path of the FITS file that contains the image. Image data must be
-        a 3D array containing a 2D image.
+        The path of the FITS file that contains the image. The FITS file is
+        assumed to be in the same format as produced by CASA.
     threshold : float, optional
-        The maximum expected number of independent noise measurements with flux
-        densities greater than or equal to an internal peak for the peak to be
-        considered significant, assuming no source is present in the image.
+        The maximum expected number of independent noise measurements with
+        intensities greater than or equal to an internal peak for the peak to
+        be considered significant, assuming no source is present in the image.
     radius_buffer : float, optional
         The amount of buffer, in arcsec, to add to the beam FWHM to get the
         initial search radius.
     ext_threshold : float | None, optional
-        The maximum expected number of independent noise measurements with flux
-        densities greater than or equal to an external peak for the peak to be
-        considered significant, assuming no source is present in the image.
+        The maximum expected number of independent noise measurements with
+        intensities greater than or equal to an external peak for the peak to
+        be considered significant, assuming no source is present in the image.
         If no value is given, `1e-3`, `1e-6`, or `1e-12` is used, depending on
         the signal-to-noise ratio of the brightest internal peak calculated
         using the initial external-region RMS estimate.
@@ -1170,15 +1134,16 @@ def summary(
     dict
         Dictionary with the following keys:
         `field_center` : tuple of 2 float
-            Image center in relative arcsec to the center, so (0,0).
+            Image center coordinates, in hms for Right Ascension and dms for
+            Declination.
         `rms_val` : float
-            The estimated RMS, in Jy, of the image, excluding circular
-            neighborhoods around flux densities that were considered to be
+            The estimated RMS, in Jy/beam, of the image, excluding circular
+            neighborhoods around intensities that were considered to be
             significant.
         `mad` : float
-            The median absolute deviation of the image flux density, in Jy.
+            The median absolute deviation of the image intensity, in Jy/beam.
         `sd_mad` : float
-            The standard deviation of image flux density, in Jy, as estimated
+            The standard deviation of image intensity, in Jy/beam, as estimated
             by the MAD.
         `n_incl_meas` : float
             The number of measurements (beams) included in the mask.
@@ -1189,11 +1154,11 @@ def summary(
         `incl_radius` : float
             The radius, in arcsec, of the initial inclusion region.
         `neg_peak` : float | None
-            Most negative pixel flux density, in Jy, in the image.
+            Most negative pixel intensity, in Jy/beam, in the image.
             `None` if no negative pixel values are present.
         `int_peak_val` : list of float
-            The flux density, in Jy, of the brightest internal peak and the
-            flux densities, in Jy, of the remaining significant internal peaks,
+            The intensity, in Jy/beam, of the brightest internal peak and the
+            intensities, in Jy/beam, of the remaining significant internal peaks,
             if these exist.
             Peaks are arranged in decreasing brightness.
         `int_peak_coord` : list of tuple of 2 int or float
@@ -1202,7 +1167,7 @@ def summary(
             Peaks are arranged in decreasing brightness.
         `int_exp_exceed` : list of float
             The expected number of independent noise measurements, over the
-            internal region, with flux densities greater than or equal to the
+            internal region, with intensities greater than or equal to the
             brightest internal peak and the remaining significant internal
             peaks, if these exist.
             Peaks are arranged in decreasing brightness.
@@ -1213,7 +1178,7 @@ def summary(
             out the significant internal and external sources.
             Peaks are arranged in decreasing brightness.
         `ext_peak_val` : str | list of float
-            The flux densities, in Jy, of the significant external peaks, if
+            The intensities, in Jy/beam, of the significant external peaks, if
             these exist. If none exist, then 'No significant external peak'
             will be used.
             Peaks are arranged in decreasing brightness.
@@ -1224,7 +1189,7 @@ def summary(
             Peaks are arranged in decreasing brightness.
         `ext_exp_exceed` : str | list of float
             The expected number of independent noise measurements, over the
-            external region, with flux densities greater than or equal to the
+            external region, with intensities greater than or equal to the
             significant external peaks, if these exist. If none exist, then
             'No significant external peak' will be used.
             Peaks are arranged in decreasing brightness.
@@ -1236,20 +1201,20 @@ def summary(
             out the significant internal and external sources.
             Peaks are arranged in decreasing brightness.
         `next_ext_peak` : float
-            The flux density, in Jy, of the brightest non-significant external
-            peak.
+            The intensity, in Jy/beam, of the brightest non-significant
+            external peak.
         `calc_rms_val` : float
-            The RMS, in Jy, for which the expected number of independent noise
+            The RMS, in Jy/beam, for which the expected number of independent noise
             measurements, over the external region, greater than or equal to
             `next_ext_peak` is one.
         `neg_peak_rms_val` : float | None
-            The RMS, in Jy, for which the expected number of independent noise
+            The RMS, in Jy/beam, for which the expected number of independent noise
             measurements, over the entire image, less than or equal to the
             image's most negative pixel is one.
             `None` if no negative pixel values are present.
         `calc_ext_exp_exceed` : str | float
             The expected number of independent noise measurements, over the
-            external region, with flux densities greater than or equal to the
+            external region, with intensities greater than or equal to the
             significant external peaks, if these exist, calculated using the
             more conservative of `calc_rms_val` and `neg_peak_rms_val`, when
             the latter is available. If none exist, then 'No significant
@@ -1263,7 +1228,7 @@ def summary(
             Peaks are arranged in decreasing brightness.
         `calc_int_exp_exceed` : list of float
             The expected number of independent noise measurements, over the
-            internal region, with flux densities greater than or equal to the
+            internal region, with intensities greater than or equal to the
             brightest internal peak and the remaining significant internal
             peaks, if these exist, calculated using the more conservative of
             `calc_rms_val` and `neg_peak_rms_val`, when the latter is
@@ -1278,26 +1243,26 @@ def summary(
         `conservative_rms` : float
             The most conservative (largest value) of the estimated rms values
             (`rms_val`, `sd_mad`, `calc_rms_val`, `neg_peak_rms_val`, and the
-            noise estimate if it is included in FITS file), in Jy.
+            noise estimate if it is included in FITS file), in Jy/beam.
         `conservative_snr` : float
             The SNR of the brightest internal peak, calculated using
             `conservative_rms`.
-        `int_flux_uncert` : list of float
-            The uncertainties, in Jy, of the fluxes of the brightest internal
-            peak and the remaining significant internal peaks, if these exist.
-            The order of these uncertainties corresponds to the order of the
-            fluxes in `int_peak_val`.
+        `int_peak_uncert` : list of float
+            The uncertainties, in Jy/beam, of the fluxes of the brightest
+            internal peak and the remaining significant internal peaks, if
+            these exist. The order of these uncertainties corresponds to the
+            order of the fluxes in `int_peak_val`.
         `int_pos_uncert` : list of tuple of 2 float
             The positional uncertainties, in arcsec, of the brightest internal
             peak and the remaining significant internal peaks, if these exist.
             The order of these uncertainties corresponds to the order of the
             coordinates in `int_peak_coord`.
-        `ext_flux_uncert` : str | list of float
-            The uncertainties, in Jy, of the fluxes of the significant external
-            peaks, if these exist. The order of these uncertainties corresponds
-            to the order of the fluxes in `ext_peak_val`. If no significant
-            external peaks exist, then 'No significant external peak' will be
-            used.
+        `ext_peak_uncert` : str | list of float
+            The uncertainties, in Jy/beam, of the fluxes of the significant
+            external peaks, if these exist. The order of these uncertainties
+            corresponds to the order of the fluxes in `ext_peak_val`. If no
+            significant external peaks exist, then 'No significant external
+            peak' will be used.
         `ext_pos_uncert` : str | list of tuple of 2 float
             The positional uncertainties, in arcsec, of the significant
             external peaks, if these exist. The order of these uncertainties
@@ -1317,13 +1282,7 @@ def summary(
     using a Gaussian beam attenuation model after completing the statistical
     computations and analysis. Primary beam corrections are applied only to the
     source fluxes (`int_peak_val` and `ext_peak_val`) and source flux
-    uncertainties (`int_flux_uncert` and `ext_flux_uncert`).
-
-    The FITS file is assumed to be in the same format as a FITS file produced
-    by CASA.
-
-    Plotting assumes that `CDELT1` and `CDELT2` are equal. If this is not the
-    case, the second axis will be scaled.
+    uncertainties (`int_peak_uncert` and `ext_peak_uncert`).
 
     This function modifies the global Matplotlib `rcParams` by setting the font
     size to 15.
@@ -1343,20 +1302,20 @@ def summary(
     threshold `ext_threshold` is `None`, it is set to `1e-3`, `1e-6`, or
     `1e-12` depending on whether the SNR of the brightest internal peak is
     below `20`, between `20` and `100`, or at least `100`, respectively.
-    Additional internal peaks are required to have flux densities greater
-    than `1/100` of the brightest internal peak.
+    Additional internal peaks are required to have intensities greater than
+    `1/100` of the brightest internal peak.
 
     See `_statistics_from_rms_uncertainty()` for more details.
 
     Method 2: (`sd_mad`)
     The standard deviation is estimated from by the median absolute deviation
-    of the image flux density. Note that under the null hypothesis, the
-    standard deviation of the image flux density and the RMS are equivalent.
+    of the image intensity. Note that under the null hypothesis, the standard
+    deviation of the image intensity and the RMS are equivalent.
 
     Method 3: (`calc_rms_val`)
     The RMS noise level is estimated by calculating the RMS for which the
     expected number of independent noise measurements, over the external
-    region, greater than or equal to the flux density of the brightest
+    region, greater than or equal to the intensity of the brightest
     non-significant external peak is one.
 
     See `_statistics_from_extreme_peaks()` for more details.
@@ -1364,7 +1323,7 @@ def summary(
     Method 4: (`neg_peak_rms_val`)
     The RMS noise level is estimated by calculating the RMS for which the
     expected number of independent noise measurements, over the entire image,
-    less than or equal to the flux density of the image's most negative pixel,
+    less than or equal to the intensity of the image's most negative pixel,
     if such a pixel exists, is one.
 
     See `_statistics_from_extreme_peaks()` for more details.
@@ -1394,10 +1353,9 @@ def summary(
     )
     center = info['field_center']
 
-    img_index = _fits_data_index(fits_file)
     with fits.open(fits_file) as hdulist:
-        header_data = hdulist[img_index].header
-        image_data = hdulist[img_index].data
+        header_data = hdulist[0].header
+        image_data = hdulist[0].data
 
         noise_estimate = None
         noise_unit = None
@@ -1417,16 +1375,23 @@ def summary(
             noise_unit = hdu.columns[column_index].unit
             break
 
+    wcs = WCS(header_data).celestial
     cunit1 = header_data['CUNIT1']
     cunit2 = header_data['CUNIT2']
 
-    pixel_scale = (
+    x_pixel_scale = (
         Angle(
-            abs(header_data['CDELT1']),
+            header_data['CDELT1'],
             cunit1,
         ).to_value('arcsec')
     )
 
+    y_pixel_scale = (
+        Angle(
+            header_data['CDELT2'],
+            cunit2
+        ).to_value('arcsec')
+    )
 
     int_x_coords = []
     int_y_coords = []
@@ -1437,21 +1402,22 @@ def summary(
         # in arcsec.
         int_x_coords.append(
             (int_peak_coords[i][0] - center[0])
-            * pixel_scale
+            * x_pixel_scale
         )
         int_y_coords.append(
             (int_peak_coords[i][1] - center[1])
-            * pixel_scale
+            * y_pixel_scale
         )
     int_x_coords = np.array(int_x_coords)
     int_y_coords = np.array(int_y_coords)
+
+    center_wcs = wcs.pixel_to_world(center[0], center[1])
 
     incl_radius = info['incl_radius']
 
     # Read the estimated RMS from the FITS table if present, compute the RMS's
     # with the various methods, and select the most conservative RMS and
     # use it to calculate the internal SNR.
-
     # Convert noise_estimate to Jy if needed.
     if noise_unit is None:
         noise_estimate = None
@@ -1483,11 +1449,11 @@ def summary(
         # in arcsec.
         x_coords.append(
             (ext_peak_coords[i][0] - center[0])
-            * pixel_scale
+            * x_pixel_scale
         )
         y_coords.append(
             (ext_peak_coords[i][1] - center[1])
-            * pixel_scale
+            * y_pixel_scale
         )
 
     fwhm = info['fwhm']
@@ -1500,11 +1466,7 @@ def summary(
         plt.rcParams['hatch.linewidth'] = 0.5
         plt.rcParams['figure.dpi'] = 60
 
-        shape = image_data.shape
-
-        while len(shape) > 2:
-            image_data = image_data[0]
-            shape = image_data.shape
+        image_data = image_data[0][0]
 
         plt.set_cmap('inferno')
         fig, ax = plt.subplots(figsize=(6.7, 5.1))
@@ -1578,14 +1540,14 @@ def summary(
         int_snr = info['int_snr'][0]
 
         # Find the image boundaries.
-        x_min = ((0 - center[0]) - 0.5) * pixel_scale
-        y_min = ((0 - center[1]) - 0.5) * pixel_scale
+        x_min = ((0 - center[0]) - 0.5) * x_pixel_scale
+        y_min = ((0 - center[1]) - 0.5) * y_pixel_scale
         x_max = (
             (image_data.shape[1] -  center[0]) - 0.5
-        ) * pixel_scale
+        ) * x_pixel_scale
         y_max = (
             (image_data.shape[0] -  center[1]) - 0.5
-        ) * pixel_scale
+        ) * y_pixel_scale
 
         # Calculate angle to plot the reference beam.
         x_direction = np.sign(header_data["CDELT1"]) * np.sin(bpa_rad)
@@ -1598,11 +1560,11 @@ def summary(
             (x_min * 0.88, y_min * 0.92),
             Angle(
                 bmin,
-                cunit2,
+                u.deg,
             ).to_value('arcsec'),
             Angle(
                 bmaj,
-                cunit1,
+                u.deg,
             ).to_value('arcsec'),
             fill=True,
             facecolor='w',
@@ -1684,8 +1646,6 @@ def summary(
                 rms: float,
                 bmaj: float,
                 bmin: float,
-                cunit1: u.UnitBase,
-                cunit2: u.UnitBase,
                 bpa_rad: float,
             ) -> list:
             """Create a list of positional uncertainties corresponding to a
@@ -1699,13 +1659,9 @@ def summary(
             rms : list
                 The RMS noise of the map.
             bmaj : float
-                The beam major axis, in units of cunit1.
+                The beam major axis, in units of degrees.
             bmin : float
-                The beam minor axis, in units of cunit2.
-            cunit1 : u.UnitBase
-                The units of the beam major axis.
-            cunit2 : u.UnitBase
-                The units of the beam minor axis.
+                The beam minor axis, in units of degrees.
             bpa_rad : float
                 The beam position angle, in radians.
 
@@ -1719,11 +1675,11 @@ def summary(
             for peak in peak_list:
                 snr = peak / rms
                 bmin_uncert = float(
-                    Angle(bmin, cunit2).to(u.arcsec).value
+                    Angle(bmin, u.deg).to(u.arcsec).value
                     / snr
                 )
                 bmaj_uncert = float(
-                    Angle(bmaj, cunit1).to(u.arcsec).value
+                    Angle(bmaj, u.deg).to(u.arcsec).value
                     / snr
                 )
                 ra_uncert = round(
@@ -1745,8 +1701,6 @@ def summary(
             conservative_rms,
             bmaj,
             bmin,
-            cunit1,
-            cunit2,
             bpa_rad,
         )
         int_pos_uncert = positional_uncertainty(
@@ -1754,8 +1708,6 @@ def summary(
             conservative_rms,
             bmaj,
             bmin,
-            cunit1,
-            cunit2,
             bpa_rad,
         )
 
@@ -1766,61 +1718,65 @@ def summary(
             short_info['ext_exp_exceed'] = 'No significant external peak'
             short_info['calc_ext_exp_exceed'] = 'No significant external peak'
             short_info['calc_ext_snr'] = 'No significant external peak'
-            short_info['ext_flux_uncert'] = 'No significant external peak'
+            short_info['ext_peak_uncert'] = 'No significant external peak'
             short_info['ext_pos_uncert'] = 'No significant external peak'
         else:
-            short_info['ext_flux_uncert'] = [conservative_rms] * n_int_peaks
+            short_info['ext_peak_uncert'] = [conservative_rms] * n_int_peaks
             short_info['ext_pos_uncert'] = ext_pos_uncert
 
         short_info['int_peak_coord'] = int_peaks
         short_info['ext_peak_coord'] = ext_peaks
-        short_info['field_center'] = (0,0)
+        ra_hms = center_wcs.ra.hms
+        dec_dms = center_wcs.dec.dms
+        short_info['field_center'] = (
+            f"{ra_hms.h}h{ra_hms.m}m{ra_hms.s}s",
+            f"{dec_dms.d}h{dec_dms.m}m{dec_dms.s}s",
+        )
         short_info['conservative_rms'] = conservative_rms
         short_info['conservative_snr'] = conservative_snr
-        short_info['int_flux_uncert'] = [conservative_rms] * n_int_peaks
+        short_info['int_peak_uncert'] = [conservative_rms] * n_int_peaks
         short_info['int_pos_uncert'] = int_pos_uncert
 
         # Round numerical values if requested.
         if sig_figs is not None:
             for key, value in short_info.items():
-                if key != 'field_center':  # 'field_center' is always (0,0).
-                    if (
-                        isinstance(value, float)
-                        or isinstance(value, int)
-                    ):
-                        short_info[key] = float(
-                            sigfig.round(value, sigfigs=sig_figs)
-                        )
-                    elif (
-                        isinstance(value, list)
-                    ):
-                        for i, val in enumerate(value):
-                            if (
-                                isinstance(val, float)
-                                or isinstance(val, int)
-                            ):
-                                short_info[key][i] = float(
-                                    sigfig.round(val, sigfigs=sig_figs)
-                                )
-                            # Handle list of coordinates (tuples) case.
-                            elif (
-                                isinstance(val, tuple)
-                            ):
-                                temp = []
-                                for v in val:
-                                    if (
-                                        isinstance(v, float)
-                                        or isinstance(v, int)
-                                    ):
-                                        temp.append(
-                                            float(sigfig.round(
-                                                v,
-                                                sigfigs=sig_figs,
-                                            ))
-                                        )
-                                    else:
-                                        temp.append(v)
-                                    short_info[key][i] = tuple(temp)
+                if (
+                    isinstance(value, float)
+                    or isinstance(value, int)
+                ):
+                    short_info[key] = float(
+                        sigfig.round(value, sigfigs=sig_figs)
+                    )
+                elif (
+                    isinstance(value, list)
+                ):
+                    for i, val in enumerate(value):
+                        if (
+                            isinstance(val, float)
+                            or isinstance(val, int)
+                        ):
+                            short_info[key][i] = float(
+                                sigfig.round(val, sigfigs=sig_figs)
+                            )
+                        # Handle list of coordinates (tuples) case.
+                        elif (
+                            isinstance(val, tuple)
+                        ):
+                            temp = []
+                            for v in val:
+                                if (
+                                    isinstance(v, float)
+                                    or isinstance(v, int)
+                                ):
+                                    temp.append(
+                                        float(sigfig.round(
+                                            v,
+                                            sigfigs=sig_figs,
+                                        ))
+                                    )
+                                else:
+                                    temp.append(v)
+                                short_info[key][i] = tuple(temp)
 
             if prim_beam_fwhm is not None:
                 pb_fwhm_arcsec = prim_beam_fwhm.to(u.arcsec).value
@@ -1866,8 +1822,8 @@ def summary(
                     short_info['int_peak_coord'],
                     pb_fwhm_arcsec,
                 )
-                short_info['int_flux_uncert'] = pb_corrected_flux(
-                    short_info['int_flux_uncert'],
+                short_info['int_peak_uncert'] = pb_corrected_flux(
+                    short_info['int_peak_uncert'],
                     short_info['int_peak_coord'],
                     pb_fwhm_arcsec,
                 )
@@ -1876,8 +1832,8 @@ def summary(
                     short_info['ext_peak_coord'],
                     pb_fwhm_arcsec,
                 )
-                short_info['ext_flux_uncert'] = pb_corrected_flux(
-                    short_info['ext_flux_uncert'],
+                short_info['ext_peak_uncert'] = pb_corrected_flux(
+                    short_info['ext_peak_uncert'],
                     short_info['ext_peak_coord'],
                     pb_fwhm_arcsec,
                 )
@@ -1907,21 +1863,21 @@ def significant(
     Parameters
     ----------
     fits_file : str | Path
-        The path of the FITS file that contains the image. Image data must be
-        a 3D array containing a 2D image.
+        The path of the FITS file that contains the image. The FITS file is
+        assumed to be in the same format as produced by CASA.
     threshold : float, optional
         The maximum expected number of independent noise measurements, over the
-        internal region, with flux densities greater than or equal to an
-        internal peak for the peak to be considered significant, assuming no
-        source is present in the image.
+        internal region, with intensities greater than or equal to an internal
+        peak for the peak to be considered significant, assuming no source is
+        present in the image.
     radius_buffer : float, optional
         The amount of buffer, in arcsec, to add to the beam FWHM to get the
         initial search radius.
     ext_threshold : float | None, optional
         The maximum expected number of independent noise measurements, over the
-        external region, with flux densities greater than or equal to an
-        external peak for the peak to be considered significant, assuming no
-        source is present in the image.
+        external region, with intensities greater than or equal to an external
+        peak for the peak to be considered significant, assuming no source is
+        present in the image.
         If no value is given, `1e-3`, `1e-6`, or `1e-12` is used, depending on
         the signal-to-noise ratio of the brightest internal peak calculated
         using the initial external-region RMS estimate.
@@ -1940,7 +1896,7 @@ def significant(
     Notes
     -----
     The expected number of independent noise measurements, over the internal
-    region, with flux densities greater than or equal to the brightest internal
+    region, with intensities greater than or equal to the brightest internal
     peak is calculated in two ways. Significance requires both of these
     expected numbers to be less than the value of `threshold`.
 
@@ -1949,23 +1905,23 @@ def significant(
     significant external peaks and excluding circular regions with radii equal
     to the beam FWHM around those peaks. Using the updated RMS estimate, the
     expected number of independent noise measurements, over the internal
-    region, with flux densities greater than or equal to those of internal
-    peaks is then evaluated.
+    region, with intensities greater than or equal to those of internal peaks
+    is then evaluated.
 
     See _statistics_from_rms_uncertainty() for more details.
 
     Method 2:
     The RMS noise level is estimated by calculating the RMS for which the
     expected number of independent noise measurements, over the external
-    region, greater than or equal to the flux density of the brightest
+    region, greater than or equal to the intensity of the brightest
     non-significant external peak is one. In addition, the RMS noise level is
     estimated by calculating the RMS for which the expected number of
     independent noise measurements, over the entire image, less than or equal
-    to the flux density of the image's most negative pixel, if such a pixel
+    to the intensity of the image's most negative pixel, if such a pixel
     exists, is one. If the second RMS estimate exists, the two RMS estimates
     are compared, and the more conservative estimate is used to evaluate the
     expected number of independent noise measurements, over the internal
-    region, with flux densities greater than or equal to those of the internal
+    region, with intensities greater than or equal to those of the internal
     peaks.
 
     See _statistics_from_extreme_peaks() for more details.

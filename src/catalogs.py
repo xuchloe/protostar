@@ -2,6 +2,7 @@ from astropy.io import fits
 from astropy.coordinates import Angle, SkyCoord
 from astropy.time import Time
 import astropy.units as u
+from astropy.wcs import WCS
 import matplotlib.pyplot as plt
 from datetime import datetime, timedelta
 import numpy as np
@@ -15,7 +16,7 @@ import re
 import warnings
 from PIL import Image
 from pathlib import Path
-from find_source import summary, _fits_data_index
+from find_source import summary
 
 
 def _interpolation_kernel(s: float):
@@ -107,7 +108,7 @@ def _interpolation_function(
     node_neg1 = node_x[0] - h
     node_Nplus1 = node_x[N] + h
     c_neg1 = node_val[2] - 3 * node_val[1] + 3 * node_val[0]
-    c_Nplus1 = 3*node_val[N] - 3 * node_val[N-1] + 3 * node_val[N-2]
+    c_Nplus1 = 3 * node_val[N] - 3 * node_val[N-1] + 3 * node_val[N-2]
 
     interpolated_val = c_neg1 * _interpolation_kernel((x - node_neg1) / h)
     for k in range(num_nodes):
@@ -134,7 +135,8 @@ def thumbnail(
     Parameters
     ----------
     fits_file : str | Path
-        The path of the FITS file that contains the image.
+        The path of the FITS file that contains the image. The FITS file is
+        assumed to be in the same format as produced by CASA.
     peak_coord : tuple
         A tuple `(x, y)` containing the x- and y-coordinates of the source, in
         arcseconds relative to the field center.
@@ -169,19 +171,14 @@ def thumbnail(
         )
 
     fits_file = Path(fits_file)
-    hdu_index = _fits_data_index(fits_file)
 
     # Extract image data array and header from FITS file.
     with fits.open(fits_file) as hdulist:
-        image_hdu = hdulist[hdu_index]
+        image_hdu = hdulist[0]
         data = image_hdu.data
         header_data = image_hdu.header
 
-    if data.ndim != 3 or data.shape[0] != 1:
-        raise ValueError(
-            "FITS image data must be a 3D array containing a 2D image."
-        )
-    data_array = data[0]
+    data_array = data[0][0]
 
     min_flux = np.min(data_array)
     max_flux = np.max(data_array)
@@ -209,9 +206,9 @@ def thumbnail(
     # Restrict the image to a box centered on the source, clipped to the
     # original image boundaries.
     y_start = max(abs_y - delta, 0)
-    y_stop = min(abs_y + delta, y_dim)
+    y_stop = min(abs_y + delta + 1, y_dim)
     x_start = max(abs_x - delta, 0)
-    x_stop = min(abs_x + delta, x_dim)
+    x_stop = min(abs_x + delta + 1, x_dim)
 
     new_data = data_array[y_start:y_stop, x_start:x_stop]
 
@@ -279,7 +276,12 @@ def thumbnail(
             round(pixel_scale, 2)
         )
     )
-    img = ax.imshow(interpolated_data, vmin=min_flux, vmax=max_flux)
+    img = ax.imshow(
+        interpolated_data,
+        origin='lower',
+        vmin=min_flux,
+        vmax=max_flux
+    )
     fig.colorbar(img)
 
     buffer = io.BytesIO()
@@ -334,7 +336,8 @@ def make_catalog(
     Parameters
     ----------
     fits_file : str | Path
-        The path of the FITS file that contains the image.
+        The path of the FITS file that contains the image. The FITS file is
+        assumed to be in the same format as produced by CASA.
     threshold : float, optional
         The maximum expected number of independent noise measurements with flux
         densities greater than or equal to an internal peak for the peak to be
@@ -405,8 +408,7 @@ def make_catalog(
     Raises
     ------
     ValueError
-        If `CTYPE1` and `CTYPE2` do not describe one Right Ascension axis and
-        one Declination axis, or if the `CUNIT1` and `CUNIT2` are not equal.
+        If `CUNIT1` and `CUNIT2` are not equal.
 
     Notes
     -----
@@ -439,15 +441,15 @@ def make_catalog(
     bmaj = header_data['BMAJ']
     bmin = header_data['BMIN']
     bpa = header_data['BPA']
-    ctype1 = header_data['CTYPE1'].upper()
-    crval1 = header_data['CRVAL1']
+    naxis1 = header_data['NAXIS1']
     cunit1 = header_data['CUNIT1']
-    ctype2 = header_data['CTYPE2'].upper()
-    crval2 = header_data['CRVAL2']
+    naxis2 = header_data['NAXIS2']
     cunit2 = header_data['CUNIT2']
     ctype3 = header_data['CTYPE3'].upper()
     crval3 = header_data['CRVAL3']
     cunit3 = header_data['CUNIT3'].lower()
+
+    wcs = WCS(header_data).celestial
 
     if cunit1 != cunit2:
         raise ValueError("Axes have different units.")
@@ -473,7 +475,6 @@ def make_catalog(
     # Interpret the beam axes using the corresponding celestial-axis units.
     beam_maj_axis = Angle(bmaj, cunit1)
     beam_min_axis = Angle(bmin, cunit2)
-    bpa_rad = math.radians(bpa)
 
     # Solar System bodies require moving-source treatment and are not treated
     # as stationary targets.
@@ -526,10 +527,11 @@ def make_catalog(
     else:
         n_ext_sources = len(summ['ext_peak_val'])
 
-    ra = crval1
-    dec = crval2
+    ra_hms, dec_dms = summ['field_center']
+    ra_deg = Angle(ra_hms).deg
+    dec_deg = Angle(dec_dms).deg
 
-    center = SkyCoord(ra, dec, unit=cunit1)
+    center = SkyCoord(ra_deg, dec_deg, unit=u.deg)
 
     def create_source_info(
         peak_value: float,
@@ -960,7 +962,10 @@ def high_level_table(
             representation_type='cartesian',
         )
 
+        mean_coord.representation_type = 'spherical'
+
         return mean_coord.ra, mean_coord.dec
+
 
     for i, source_id in enumerate(unique_sources['SourceID']):
         temp_df = low_df[(low_df['SourceID']) == source_id]
@@ -1295,8 +1300,6 @@ def light_curve(
         if save_path is not None:
             full_path = Path(save_path) / f'{source_id}.jpg'
             fig.savefig(full_path)
-
-        plt.close(fig)
 
     if table:
         columns = [
