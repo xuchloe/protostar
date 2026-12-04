@@ -45,7 +45,7 @@ def p_model(
         Springer, 2017. https://doi.org/10.1007/978-3-319-44431-4
     """
     flux, ra, dec = p_params
-    return flux * np.exp(-2 * np.pi *1j * (u * ra + v * dec))
+    return flux * np.exp(2 * np.pi *1j * (u * ra + v * dec))
 
 
 def c_model(
@@ -83,7 +83,7 @@ def c_model(
     visibility = (
         flux
         * np.exp(-2 * np.pi**2 * sigma**2 * (u**2 + v**2))
-        * np.exp(-2 * np.pi * 1j * (u * ra + v * dec))
+        * np.exp(2 * np.pi * 1j * (u * ra + v * dec))
     )
     return visibility
 
@@ -132,7 +132,7 @@ def g_model(
                 * ratio**2
             )
         )
-        * np.exp(-2 * np.pi *1j * (u * ra + v * dec))
+        * np.exp(2 * np.pi *1j * (u * ra + v * dec))
     )
     return visibility
 
@@ -178,7 +178,7 @@ def d_model(
         flux
         / (np.pi * q_theta)
         * sp.j1(2 * np.pi * q_theta)
-        * np.exp(-2 * np.pi * 1j * (u * ra + v * dec))
+        * np.exp(2 * np.pi * 1j * (u * ra + v * dec))
     )
     return visibility
 

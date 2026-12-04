@@ -417,8 +417,8 @@ def compare_uvmodelfit_uv_fit_no_image(
         vis=vis,
         sources=[f'{uv_fit_src_type}'],
         flux_guess=[flux_guess],
-        ra_guess=[-ra_guess],  # To account for differing conventions.
-        dec_guess=[-dec_guess],  # To account for differing conventions.
+        ra_guess=[ra_guess],
+        dec_guess=[dec_guess],
         width_guess=[width_guess],
         ratio_guess=[ratio_guess],
         angle_guess=[pa_guess],
