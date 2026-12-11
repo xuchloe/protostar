@@ -13,6 +13,9 @@ dependencies = [
     "pandas",
     "sigfig",
     "emcee",
+    "casatasks",
+    "casatools",
+    "corner",
 ]
 
 [tool.setuptools]
