@@ -17,6 +17,7 @@ dependencies = [
     "casatools",
     "corner",
     "uncertainties",
+    "six",
 ]
 
 [tool.setuptools]
