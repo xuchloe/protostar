@@ -202,8 +202,59 @@ def ms_uv_fit_no_image(
     width_guess : float | None = None,
     ratio_guess : float | None = None,
     pa_guess : float | None = None,
+    niter : int = 5,
 ):
+    casa_src_type = source_type.upper()
     uv_fit_src_type = source_type.lower()
+
+    if casa_src_type not in ['P', 'G', 'D']:
+        raise ValueError(
+            "The source type 'source_type' must be one of 'P', 'p', 'G', 'g', "
+            f"'D', or 'd'. Got {source_type}."
+        )
+
+    sourcepar = [
+        flux_guess,
+        ra_guess,
+        dec_guess,
+    ]
+
+    if casa_src_type in ['G', 'D']:
+        sourcepar += [
+            width_guess,
+            ratio_guess,
+            pa_guess
+        ]
+
+    fit_cl = os.path.join(os.path.dirname(ms_path), 'fit.cl')
+
+    uvmodelfit(
+        vis=str(ms_path),
+        field="",
+        spw="",
+        comptype=casa_src_type,
+        sourcepar=sourcepar,
+        niter=niter,
+        outfile=fit_cl,
+    )
+
+    cl = componentlist()
+    cl.open(fit_cl)
+
+    fit = cl.getcomponent(0)
+
+    uvmf_results = {}
+
+    uvmf_results['flux'] = fit['flux']['value'][0]
+    uvmf_results['ra'] = fit['shape']['direction']['m0']['value']
+    uvmf_results['dec'] = fit['shape']['direction']['m1']['value']
+    if casa_src_type in ['G', 'D']:
+        uvmf_results['major_axis'] = fit['shape']['majoraxis']['value']
+        uvmf_results['minor_axis'] = fit['shape']['minoraxis']['value']
+        uvmf_results['theta'] = fit['shape']['positionangle']['value']
+
+    cl.close()
+    cl.done()
 
     tb = table()
     tb.open(ms_path)
@@ -257,8 +308,8 @@ def ms_uv_fit_no_image(
         vis=vis,
         sources=[f'{uv_fit_src_type}'],
         flux_guess=[flux_guess],
-        ra_guess=[-ra_guess],  # To account for differing conventions.
-        dec_guess=[-dec_guess],  # To account for differing conventions.
+        ra_guess=[ra_guess],
+        dec_guess=[dec_guess],
         width_guess=[width_guess],
         ratio_guess=[ratio_guess],
         angle_guess=[pa_guess],
@@ -266,7 +317,7 @@ def ms_uv_fit_no_image(
         extreme_case_check=False,
     )
 
-    return uv_fit_results
+    return (uvmf_results, uv_fit_results)
 
 
 @pytest.mark.parametrize(
@@ -308,37 +359,6 @@ def ms_uv_fit_no_image(
 )
 
 
-def pb_attenuated_flux(
-    peak: float,
-    coord: tuple,
-    pb_fwhm_arcsec: float
-) -> list:
-    """
-    Apply primary beam corrections using a Gaussian beam
-    attenuation function.
-
-    Parameters
-    ----------
-    peaks : float
-        The source's uncorrected flux values.
-    coord : tuple of 2 float
-        The source's relative coordinates, in arcsec, from the
-        field center.
-    pb_fwhm : float
-        The primary beam full width at half maximum, in arcsec.
-
-    Returns
-    -------
-    float
-        The source's corrected flux values.
-    """
-    ra, dec = coord
-    return peak * np.exp(
-            -4 * np.log(2) * (ra ** 2 + dec ** 2)
-            / pb_fwhm_arcsec**2
-        )
-
-
 def test_uv_point(
     project_name: str,
     source_position: str,
@@ -352,21 +372,24 @@ def test_uv_point(
         source_type='point',
         flux=flux,
     )
-    results = ms_uv_fit_no_image(
+    both_results = ms_uv_fit_no_image(
         ms_path=Path(__file__).parent / f'{project_name}/{project_name}_averaged.alma_0.5arcsec.ms',
         source_type='P',
         flux_guess=flux,
         ra_guess=ra,
         dec_guess=dec,
-    )[0]['result']['source_1']
+    )
+    uvmf_results = both_results[0]
+    uv_fit_results = both_results[1]['result']['source_1']
 
-    flux_result, flux_uncert = results['flux'][0]
-    ra_result, ra_uncert = results['ra'][0]
-    dec_result, dec_uncert = results['dec'][0]
+    flux_result, flux_uncert = uv_fit_results['flux'][0]
+    ra_result, ra_uncert = uv_fit_results['ra'][0]
+    dec_result, dec_uncert = uv_fit_results['dec'][0]
 
-    # Use 24.78 arcsec primary beam FWHM for 12m ALMA antennas and 230 GHz.
-    attenuated_flux = pb_attenuated_flux(flux, (ra, dec), 24.78)
+    uvmf_flux = uvmf_results['flux']
+    uvmf_flux = uvmf_results['ra']
+    uvmf_flux = uvmf_results['dec']
 
-    assert abs(attenuated_flux - flux_result) <= flux_uncert
-    assert abs(ra - ra_result) <= ra_uncert
-    assert abs(dec - dec_result) <= dec_uncert
+    assert abs(uvmf_flux - flux_result) <= flux_uncert
+    assert abs(uvmf_flux - ra_result) <= ra_uncert
+    assert abs(uvmf_flux - dec_result) <= dec_uncert
