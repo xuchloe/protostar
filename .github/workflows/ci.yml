@@ -35,5 +35,10 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall -q src
 
+      - name: Set up CASA data directory
+        run: |
+          mkdir -p "$HOME/.casa/data"
+          chmod -R u+rwX "$HOME/.casa"
+
       - name: Run tests
         run: python -m pytest -v
