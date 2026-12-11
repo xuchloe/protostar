@@ -264,6 +264,7 @@ def generate_averaged_ms(
         'fluxunit': flux_unit,
         'shape': source_type,
         'dir': source_position,
+        'freq': '230GHz',
     }
     if source_type in ['Gaussian', 'disk']:
         source_params['majoraxis'] = major_axis
