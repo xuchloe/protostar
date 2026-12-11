@@ -170,8 +170,8 @@ def generate_averaged_ms(
         overwrite=True,
     )
 
-    vis = f'./{project_name}/{project_name}.alma_0.5arcsec.ms'
-    outputvis = f'./{project_name}/{project_name}_averaged.alma_0.5arcsec.ms'
+    vis = f'./tests/{project_name}/{project_name}.alma_0.5arcsec.ms'
+    outputvis = f'./tests/{project_name}/{project_name}_averaged.alma_0.5arcsec.ms'
 
     # Get the number of channels in each spectral window and total number of
     # channels across SPWs.
@@ -353,7 +353,7 @@ def test_uv_point(
         flux=flux,
     )
     results = ms_uv_fit_no_image(
-        ms_path=f'./{project_name}/{project_name}_averaged.alma_0.5arcsec.ms',
+        ms_path=f'./tests/{project_name}/{project_name}_averaged.alma_0.5arcsec.ms',
         source_type='P',
         flux_guess=flux,
         ra_guess=ra,

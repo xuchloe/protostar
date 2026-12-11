@@ -17,7 +17,7 @@ def test_imfit_summary():
     `imfit()` fits a Gaussian, while `summary()` fits a point source.
     """
     # Use a FITS file (downloaded from ALMA archives) in this tests folder.
-    fits_file = './uid___A002_X72d23d_X75f__HD37742_contB7.fits'
+    fits_file = './tests/uid___A002_X72d23d_X75f__HD37742_contB7.fits'
 
     # Get result from CASA's imfit().
     imagename = os.path.splitext(fits_file)[0] + ".image"
