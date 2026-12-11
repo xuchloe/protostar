@@ -24,7 +24,7 @@ def generate_averaged_ms(
     compwidth: str | int | float = '2.0GHz',
     comp_nchan: int = 64,
     totaltime: str | int | float = '1200s',
-    integration: str | int | float = '10s',
+    integration: str | int | float = '200s',
 ):
     """
     Generate a synthetic CASA Measurement Set with `simobserve()` and average
