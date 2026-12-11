@@ -10,7 +10,9 @@ dependencies = [
     "scipy",
     "matplotlib",
     "astropy",
-    "pandas"
+    "pandas",
+    "sigfig",
+    "emcee",
 ]
 
 [tool.setuptools]
