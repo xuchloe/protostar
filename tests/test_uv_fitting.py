@@ -3,6 +3,8 @@ import numpy as np
 from uv_fit import uv_fit_no_image
 from casatools import componentlist, table
 from casatasks import simobserve, uvmodelfit, mstransform
+from astropy.coordinates import SkyCoord, Angle
+import astropy.units as units
 from pathlib import Path
 import os
 import re
@@ -106,22 +108,21 @@ def generate_averaged_ms(
     -----
     The default values are set to match ALMA Band 6 parameters.
     """
-    cl_name = f"{project_name}.cl"
+    cl_name = str(Path(__file__).resolve().parent / f"{project_name}.cl")
 
     cl = componentlist()
 
-    # Remove old component list, if needed.
-    if os.path.exists(cl_name):
-        if os.path.isdir(cl_name):
-            shutil.rmtree(cl_name)
-        else:
-            os.remove(cl_name)
+    repo_dir = Path(__file__).resolve().parent.parent
+    tests_dir = repo_dir / "tests"
+    project_dir = tests_dir / project_name
+    cl_name = tests_dir / f"{project_name}.cl"
 
-    # Remove old simulation directory, if needed.
-    if os.path.exists(project_name) and os.path.isdir(project_name):
-        shutil.rmtree(project_name)
+    # Remove previous outputs.
+    if project_dir.exists():
+        shutil.rmtree(project_dir)
 
-    cl.done()
+    if cl_name.exists():
+        shutil.rmtree(cl_name) if cl_name.is_dir() else cl_name.unlink()
 
     if major_axis:
         parsed_maj_ax = re.match(r'^(\d+\.?\d*)([a-zA-Z]+)', major_axis)
@@ -143,7 +144,7 @@ def generate_averaged_ms(
     cl.addcomponent(**source_params)
 
     # Save components to disk.
-    cl.rename(f"{project_name}.cl")
+    cl.rename(str(cl_name))
     for i in range(cl.length()):
         cl.setspectrum(
             which=i,
@@ -153,38 +154,44 @@ def generate_averaged_ms(
         cl.setfreq(which=i, value=freq, unit=freq_unit)
     cl.done()
 
-    # Generate the MS with simobserve().
-    simobserve(
-        project=project_name,
-        complist=f"{project_name}.cl",
-        compwidth=compwidth,
-        comp_nchan=comp_nchan,
-        obsmode='int',
-        antennalist=antenna_list,
-        totaltime=totaltime,
-        integration=integration,
-        direction=field_center,
-        thermalnoise='tsys-atm',
-        graphics='none',
-        verbose=True,
-        overwrite=True,
-    )
+    old_cwd = Path.cwd()
 
-    vis = Path(__file__).parent / f'{project_name}/{project_name}.alma_0.5arcsec.ms'
-    outputvis = Path(__file__).parent / f'{project_name}/{project_name}_averaged.alma_0.5arcsec.ms'
+    try:
+        os.chdir(tests_dir)
+
+        simobserve(
+            project=project_name,  # Just "plc", NOT "tests/plc"
+            complist=str(cl_name),
+            compwidth=compwidth,
+            comp_nchan=comp_nchan,
+            obsmode='int',
+            antennalist=antenna_list,
+            totaltime=totaltime,
+            integration=integration,
+            direction=field_center,
+            thermalnoise='tsys-atm',
+            graphics='none',
+            verbose=True,
+            overwrite=True,
+        )
+    finally:
+        os.chdir(old_cwd)
+
+    vis = project_dir / f'{project_name}.alma_0.5arcsec.ms'
+    outputvis = project_dir / f'{project_name}_averaged.alma_0.5arcsec.ms'
 
     # Get the number of channels in each spectral window and total number of
     # channels across SPWs.
     tb = table()
-    tb.open(vis + '/SPECTRAL_WINDOW')
+    tb.open(str(vis) + '/SPECTRAL_WINDOW')
     nchan_per_spw = tb.getcol('NUM_CHAN')
     tb.close()
     total_nchan = int(nchan_per_spw.sum())
 
     # Average all channels into one output channel.
     mstransform(
-        vis=vis,
-        outputvis=outputvis,
+        vis=str(vis),
+        outputvis=str(outputvis),
         datacolumn='all',
         combinespws=False,  # Because there is only 1 SPW.
         chanaverage=True,
@@ -229,7 +236,7 @@ def ms_uv_fit_no_image(
     fit_cl = os.path.join(os.path.dirname(ms_path), 'fit.cl')
 
     uvmodelfit(
-        vis=str(ms_path),
+        vis=ms_path,
         field="",
         spw="",
         comptype=casa_src_type,
@@ -246,8 +253,26 @@ def ms_uv_fit_no_image(
     uvmf_results = {}
 
     uvmf_results['flux'] = fit['flux']['value'][0]
-    uvmf_results['ra'] = fit['shape']['direction']['m0']['value']
-    uvmf_results['dec'] = fit['shape']['direction']['m1']['value']
+
+    fit_ra = fit['shape']['direction']['m0']['value']
+    fit_dec = fit['shape']['direction']['m1']['value']
+
+    field_center = '18h00m00.0s -23d00m00.0s'
+    coord_ref = SkyCoord(field_center, frame='fk5')
+
+    ra_ref = coord_ref.ra.rad
+    dec_ref = coord_ref.dec.rad
+
+    dra = Angle(fit_ra - ra_ref, units.radian).wrap_at(180 * units.deg)
+
+    uvmf_results['ra'] = (
+        dra * np.cos(dec_ref)
+    ).to(units.arcsec).value
+
+    uvmf_results['dec'] = Angle(
+        fit_dec - dec_ref, units.radian
+    ).to(units.arcsec).value
+    
     if casa_src_type in ['G', 'D']:
         uvmf_results['major_axis'] = fit['shape']['majoraxis']['value']
         uvmf_results['minor_axis'] = fit['shape']['minoraxis']['value']
@@ -267,7 +292,7 @@ def ms_uv_fit_no_image(
         tb.close()
 
     # Read observing frequencies.
-    tb.open(str(ms_path) + "/SPECTRAL_WINDOW")
+    tb.open(ms_path + "/SPECTRAL_WINDOW")
     freqs = tb.getcol("CHAN_FREQ")  # Hz
     tb.close()
     freq_hz = freqs[0, 0]  # Since channels should all be averaged into one.
@@ -373,23 +398,23 @@ def test_uv_point(
         flux=flux,
     )
     both_results = ms_uv_fit_no_image(
-        ms_path=Path(__file__).parent / f'{project_name}/{project_name}_averaged.alma_0.5arcsec.ms',
+        ms_path=str(Path(__file__).resolve().parent / f'{project_name}/{project_name}_averaged.alma_0.5arcsec.ms'),
         source_type='P',
         flux_guess=flux,
         ra_guess=ra,
         dec_guess=dec,
     )
     uvmf_results = both_results[0]
-    uv_fit_results = both_results[1]['result']['source_1']
+    uv_fit_results = both_results[1][0]['result']['source_1']
 
     flux_result, flux_uncert = uv_fit_results['flux'][0]
     ra_result, ra_uncert = uv_fit_results['ra'][0]
     dec_result, dec_uncert = uv_fit_results['dec'][0]
 
     uvmf_flux = uvmf_results['flux']
-    uvmf_flux = uvmf_results['ra']
-    uvmf_flux = uvmf_results['dec']
+    uvmf_ra = uvmf_results['ra']
+    uvmf_dec = uvmf_results['dec']
 
     assert abs(uvmf_flux - flux_result) <= flux_uncert
-    assert abs(uvmf_flux - ra_result) <= ra_uncert
-    assert abs(uvmf_flux - dec_result) <= dec_uncert
+    assert abs(uvmf_ra - ra_result) <= ra_uncert
+    assert abs(uvmf_dec - dec_result) <= dec_uncert
