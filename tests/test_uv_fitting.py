@@ -433,6 +433,7 @@ def test_uv_point(
             '1.0arcsec',
             0.7,
             '20deg',
+            'Gaussian',
             id='gaussian_small_moderateratio_highflux_offset',
         ),
         pytest.param(
@@ -444,6 +445,7 @@ def test_uv_point(
             '1.0arcsec',
             0.7,
             '20deg',
+            'disk',
             id='disk_small_moderateratio_highflux_offset'
         ),
     ],
