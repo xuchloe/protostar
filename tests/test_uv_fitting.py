@@ -478,9 +478,17 @@ def test_uv_extended(
         position_angle=position_angle,
     )
     majax_match = re.search(r'\d+(?:\.\d+)?', major_axis)
-    majax_number = majax_match.group() if majax_match else ""
+    majax_number = float(majax_match.group()) if majax_match else ""
+    if isinstance(majax_number, str):
+        raise ValueError(
+            f"Could not parse a number from major_axis ({major_axis})."
+        )
     pa_match = re.search(r'\d+(?:\.\d+)?', position_angle)
-    pa_number = pa_match.group() if pa_match else ""
+    pa_number = float(pa_match.group()) if pa_match else ""
+    if isinstance(pa_number, str):
+        raise ValueError(
+            f"Could not parse a number from position_angle ({position_angle})."
+        )
 
     both_results = ms_uv_fit_no_image(
         ms_path=str(Path(__file__).resolve().parent / f'{project_name}/{project_name}_averaged.alma_0.5arcsec.ms'),
