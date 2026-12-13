@@ -272,7 +272,7 @@ def ms_uv_fit_no_image(
     uvmf_results['dec'] = Angle(
         fit_dec - dec_ref, units.radian
     ).to(units.arcsec).value
-    
+
     if casa_src_type in ['G', 'D']:
         uvmf_results['major_axis'] = fit['shape']['majoraxis']['value']
         uvmf_results['minor_axis'] = fit['shape']['minoraxis']['value']
@@ -344,7 +344,7 @@ def ms_uv_fit_no_image(
 
     return (uvmf_results, uv_fit_results)
 
-
+##### POINT SOURCE TESTING #####
 @pytest.mark.parametrize(
     "project_name, source_position, flux, ra, dec",
     [
@@ -418,3 +418,98 @@ def test_uv_point(
     assert abs(uvmf_flux - flux_result) <= flux_uncert
     assert abs(uvmf_ra - ra_result) <= ra_uncert
     assert abs(uvmf_dec - dec_result) <= dec_uncert
+
+
+##### EXTENDED SOURCE TESTING #####
+@pytest.mark.parametrize(
+    "project_name, source_position, flux, ra, dec, major_axis, ratio, position_angle, source_type",
+    [
+        pytest.param(
+            'gsmho',
+            'J2000 18h00m00.217s -23d00m01.0s',
+            1,
+            3,
+            -1,
+            '1.0arcsec',
+            0.7,
+            '20deg',
+            id='gaussian_small_moderateratio_highflux_offset',
+        ),
+        pytest.param(
+            'dsmho',
+            'J2000 18h00m00.217s -23d00m01.0s',
+            1,
+            3,
+            -1,
+            '1.0arcsec',
+            0.7,
+            '20deg',
+            id='disk_small_moderateratio_highflux_offset'
+        ),
+    ],
+)
+
+
+def test_uv_extended(
+    project_name: str,
+    source_position: str,
+    flux: float,
+    ra: float,
+    dec: float,
+    major_axis: str,
+    ratio: float,
+    position_angle: str,
+    source_type: str
+):
+    if source_type not in ['Gaussian', 'disk']:
+        raise ValueError(
+            'source_type must be either "Gaussian" or "disk", '
+            f'got {source_type}.'
+        )
+    generate_averaged_ms(
+        project_name=project_name,
+        source_position=source_position,
+        source_type=source_type,
+        flux=flux,
+        major_axis=major_axis,
+        ratio=ratio,
+        position_angle=position_angle,
+    )
+    majax_match = re.search(r'\d+(?:\.\d+)?', major_axis)
+    majax_number = majax_match.group() if majax_match else ""
+    pa_match = re.search(r'\d+(?:\.\d+)?', position_angle)
+    pa_number = pa_match.group() if pa_match else ""
+
+    both_results = ms_uv_fit_no_image(
+        ms_path=str(Path(__file__).resolve().parent / f'{project_name}/{project_name}_averaged.alma_0.5arcsec.ms'),
+        source_type=source_type[0],
+        flux_guess=flux,
+        ra_guess=ra,
+        dec_guess=dec,
+        width_guess=majax_number,
+        ratio_guess=ratio,
+        pa_guess=pa_number,
+    )
+    uvmf_results = both_results[0]
+    uv_fit_results = both_results[1][0]['result']['source_1']
+
+    flux_result, flux_uncert = uv_fit_results['flux'][0]
+    ra_result, ra_uncert = uv_fit_results['ra'][0]
+    dec_result, dec_uncert = uv_fit_results['dec'][0]
+    majax_result, majax_uncert = uv_fit_results['major_axis'][0]
+    minax_result, minax_uncert = uv_fit_results['minor_axis'][0]
+    pa_result, pa_uncert = uv_fit_results['theta'][0]
+
+    uvmf_flux = uvmf_results['flux']
+    uvmf_ra = uvmf_results['ra']
+    uvmf_dec = uvmf_results['dec']
+    uvmf_majax = uvmf_results['major_axis']
+    uvmf_minax = uvmf_results['minor_axis']
+    uvmf_pa = uvmf_results['theta']
+
+    assert abs(uvmf_flux - flux_result) <= flux_uncert
+    assert abs(uvmf_ra - ra_result) <= ra_uncert
+    assert abs(uvmf_dec - dec_result) <= dec_uncert
+    assert abs(uvmf_majax - majax_result) <= majax_uncert
+    assert abs(uvmf_minax - minax_result) <= minax_uncert
+    assert abs(uvmf_pa - pa_result) <= pa_uncert
