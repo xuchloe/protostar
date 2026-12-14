@@ -274,8 +274,12 @@ def ms_uv_fit_no_image(
     ).to(units.arcsec).value
 
     if casa_src_type in ['G', 'D']:
-        uvmf_results['major_axis'] = fit['shape']['majoraxis']['value']
-        uvmf_results['minor_axis'] = fit['shape']['minoraxis']['value']
+        uvmf_results['major_axis'] = Angle(
+            fit['shape']['majoraxis']['value'], units.arcmin
+        ).to(units.arcsec).value
+        uvmf_results['minor_axis'] = Angle(
+            fit['shape']['minoraxis']['value'], units.arcmin
+        ).to(units.arcsec).value
         uvmf_results['theta'] = fit['shape']['positionangle']['value']
 
     cl.close()
