@@ -323,9 +323,15 @@ def c_p0(
         )
 
         # Width (sigma).
+        k_width = 0.7
+        width_err = max(
+            k_width * np.hypot(rad_bmaj, width_p0) / snr_est,
+            0.2 * rad_bmaj
+        )
+        width_min = max(1e-8, -width_err + width_p0)
         p0[i,3] = np.random.uniform(
-            0.97 * width_p0,
-            1.03 * width_p0,
+            width_min,
+            width_err + width_p0
         )
     return p0
 
@@ -373,7 +379,6 @@ def g_p0(
 
     Notes
     -----
-    Assumes square pixels in the image domain.
     """
     p0 = np.zeros((n_walkers, 6))
     snr_est = flux / noise_est
@@ -384,35 +389,54 @@ def g_p0(
             noise_est + flux,
         )
 
+        pos_err = max(rad_bmaj / snr_est, 0.1 * rad_bmaj)
         # RA.
         p0[i,1] = np.random.uniform(
-            -rad_bmaj / snr_est + rad_coord[0],
-            rad_bmaj / snr_est + rad_coord[0]
+            -pos_err + rad_coord[0],
+            pos_err + rad_coord[0]
         )
 
         # Dec.
         p0[i,2] = np.random.uniform(
-            -rad_bmaj / snr_est + rad_coord[1],
-            rad_bmaj / snr_est + rad_coord[1],
+            -pos_err + rad_coord[1],
+            pos_err + rad_coord[1],
         )
 
         # Width (sigma).
+        k_width = 0.7
+        width_err = max(
+            k_width * np.hypot(rad_bmaj, width_p0) / snr_est,
+            0.2 * rad_bmaj
+        )
+        width_min = max(1e-8, -width_err + width_p0)
         p0[i,3] = np.random.uniform(
-            0.97 * width_p0,
-            1.03 * width_p0
+            width_min,
+            width_err + width_p0
         )
 
         # Ratio.
-        ratio_min = max(1e-3, ratio_p0 - 0.03)  # Avoid zero or negative ratio.
-        ratio_max = min(1.0, ratio_p0 + 0.03)
+        k_ratio = 0.2
+        ratio_err = max(k_ratio / snr_est, 0.01)
+        ratio_min = max(1e-3, ratio_p0 - ratio_err)  # Avoid zero or negative ratio.
+        ratio_max = min(1.0, ratio_p0 + ratio_err)  # Avoid ratios above 1.
         p0[i,4] = np.random.uniform(
             ratio_min, ratio_max
         )
 
         # Angle.
+        k_theta = 1
+        if ratio_p0 != 1:
+            theta_err = (
+                k_theta / snr_est
+                * ratio_p0 / (1 - ratio_p0**2)
+            )
+        else:
+            theta_err = np.pi
+        theta_err = min(theta_err, np.pi)
+        theta_err = max(theta_err, 0.01)
         angle_p0 = np.random.uniform(
-            theta_p0 - np.pi/15,
-            theta_p0 + np.pi/15
+            theta_p0 - theta_err,
+            theta_p0 + theta_err
         )
         p0[i,5] = ((angle_p0 + np.pi/2) % np.pi) - np.pi/2
     return p0
@@ -470,36 +494,54 @@ def d_p0(
             noise_est + flux,
         )
 
+        pos_err = max(rad_bmaj / snr_est, 0.1 * rad_bmaj)
         # RA.
         p0[i,1] = np.random.uniform(
-            -rad_bmaj / snr_est + rad_coord[0],
-            rad_bmaj / snr_est + rad_coord[0],
+            -pos_err + rad_coord[0],
+            pos_err + rad_coord[0]
         )
 
         # Dec.
         p0[i,2] = np.random.uniform(
-            -rad_bmaj / snr_est + rad_coord[1],
-            rad_bmaj / snr_est + rad_coord[1],
+            -pos_err + rad_coord[1],
+            pos_err + rad_coord[1],
         )
 
         # Width (radius).
+        k_width = 0.7
+        width_err = max(
+            k_width * np.hypot(rad_bmaj, width_p0) / snr_est,
+            0.2 * rad_bmaj
+        )
+        width_min = max(1e-8, -width_err + width_p0)
         p0[i,3] = np.random.uniform(
-            0.97 * width_p0,
-            1.03 * width_p0,
+            width_min,
+            width_err + width_p0
         )
 
         # Ratio.
-        ratio_min = max(1e-3, ratio_p0 - 0.03)  # Avoid zero or negative ratio.
-        ratio_max = min(1.0, ratio_p0 + 0.03)
+        k_ratio = 0.2
+        ratio_err = max(k_ratio / snr_est, 0.01)
+        ratio_min = max(1e-3, ratio_p0 - ratio_err)  # Avoid zero or negative ratio.
+        ratio_max = min(1.0, ratio_p0 + ratio_err)  # Avoid ratios above 1.
         p0[i,4] = np.random.uniform(
-            ratio_min,
-            ratio_max,
+            ratio_min, ratio_max
         )
 
         # Angle.
+        k_theta = 1
+        if ratio_p0 != 1:
+            theta_err = (
+                k_theta / snr_est
+                * ratio_p0 / (1 - ratio_p0**2)
+            )
+        else:
+            theta_err = np.pi
+        theta_err = min(theta_err, np.pi)
+        theta_err = max(theta_err, 0.01)
         angle_p0 = np.random.uniform(
-            theta_p0 - np.pi/15,
-            theta_p0 + np.pi/15
+            theta_p0 - theta_err,
+            theta_p0 + theta_err
         )
         p0[i,5] = ((angle_p0 + np.pi/2) % np.pi) - np.pi/2
     return p0
@@ -2946,6 +2988,7 @@ def uv_fit_no_image(
                 pb_fwhm,
             )
         )
+        state = sampler.run_mcmc(p0, n_steps)
         try:
             state = sampler.run_mcmc(p0, n_steps)
         except emcee.autocorr.AutocorrError:
