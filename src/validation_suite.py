@@ -425,7 +425,7 @@ def compare_uvmodelfit_uv_fit_no_image(
         angle_guess=[pa_guess],
         antenna_diameter=D,
         extreme_case_check=False,
-        corner_plot=False,
+        corner_plot=True,
     )
 
     return uv_fit_results

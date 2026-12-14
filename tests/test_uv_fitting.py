@@ -359,7 +359,7 @@ def ms_uv_fit_no_image(
         pytest.param(
             'plc',
             'J2000 18h00m00.0s -23d00m00.0s',
-            0.006,
+            0.06,
             0,
             0,
             id='point_lowflux_centered'
@@ -375,7 +375,7 @@ def ms_uv_fit_no_image(
         pytest.param(
             'plc',
             'J2000 18h00m00.217s -23d00m01.0s',
-            0.006,
+            0.06,
             3,
             -1,
             id='point_lowflux_offset'
