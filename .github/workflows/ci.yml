@@ -1,57 +1,3 @@
-name: Python CI
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install numpy scipy matplotlib astropy pandas pytest
-
-      - name: Install project
-        run: python -m pip install -e .
-
-      - name: Check Python syntax
-        run: python -m compileall -q src
-
-      # - name: Check CASA versions and data server
-      #   run: |
-      #     python -m pip show casatools casaconfig
-      #     curl -fL -I https://go.nrao.edu/casarundata
-
-      # - name: Install CASA runtime data
-      #   run: |
-      #     mkdir -p "$HOME/.casa/data"
-      #     python -m casaconfig --update-all
-      #     python -m casaconfig --current-data
-
-      - name: Test CASA data endpoint
-        run: |
-          python -c "import urllib.request; r=urllib.request.urlopen('https://go.nrao.edu/casarundata'); print(r.status, r.url); print(r.read(1000).decode())"
-
-      - name: Run tests
-        run: python -m pytest -v
-
 # name: Python CI
 
 # on:
@@ -88,10 +34,64 @@ jobs:
 #       - name: Check Python syntax
 #         run: python -m compileall -q src
 
-#       - name: Set up CASA data directory
+#       # - name: Check CASA versions and data server
+#       #   run: |
+#       #     python -m pip show casatools casaconfig
+#       #     curl -fL -I https://go.nrao.edu/casarundata
+
+#       # - name: Install CASA runtime data
+#       #   run: |
+#       #     mkdir -p "$HOME/.casa/data"
+#       #     python -m casaconfig --update-all
+#       #     python -m casaconfig --current-data
+
+#       - name: Test CASA data endpoint
 #         run: |
-#           mkdir -p "$HOME/.casa/data"
-#           chmod -R u+rwX "$HOME/.casa"
+#           python -c "import urllib.request; r=urllib.request.urlopen('https://go.nrao.edu/casarundata'); print(r.status, r.url); print(r.read(1000).decode())"
 
 #       - name: Run tests
 #         run: python -m pytest -v
+
+name: Python CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy scipy matplotlib astropy pandas pytest
+
+      - name: Install project
+        run: python -m pip install -e .
+
+      - name: Check Python syntax
+        run: python -m compileall -q src
+
+      - name: Set up CASA data directory
+        run: |
+          mkdir -p "$HOME/.casa/data"
+          chmod -R u+rwX "$HOME/.casa"
+
+      - name: Run tests
+        run: python -m pytest -v
