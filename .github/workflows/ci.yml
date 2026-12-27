@@ -45,6 +45,14 @@ jobs:
           python -m casaconfig --update-all
           python -m casaconfig --current-data
 
+      - name: Diagnose CASA data endpoint
+        run: |
+          echo "Testing GET request:"
+          curl -vL https://go.nrao.edu/casarundata
+
+          echo "Testing casaconfig directly:"
+          python -c "from casaconfig import data_available; print(data_available())"
+
       - name: Run tests
         run: python -m pytest -v
 
