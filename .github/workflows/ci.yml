@@ -40,5 +40,13 @@ jobs:
           mkdir -p "$HOME/.casa/data"
           chmod -R u+rwX "$HOME/.casa"
 
+      - name: Configure CASA
+        run: |
+          mkdir -p ~/.casa
+          cat > ~/.casa/config.py << 'EOF'
+          data_auto_update = False
+          measures_auto_update = False
+          EOF
+
       - name: Run tests
         run: python -m pytest -v
