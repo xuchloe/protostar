@@ -39,11 +39,11 @@ jobs:
           python -m pip show casatools casaconfig
           curl -fL -I https://go.nrao.edu/casarundata
 
-      - name: Install CASA runtime data
-        run: |
-          mkdir -p "$HOME/.casa/data"
-          python -m casaconfig --update-all
-          python -m casaconfig --current-data
+      # - name: Install CASA runtime data
+      #   run: |
+      #     mkdir -p "$HOME/.casa/data"
+      #     python -m casaconfig --update-all
+      #     python -m casaconfig --current-data
 
       - name: Test CASA data endpoint
         run: |
