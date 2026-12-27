@@ -34,10 +34,10 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall -q src
 
-      - name: Check CASA versions and data server
-        run: |
-          python -m pip show casatools casaconfig
-          curl -fL -I https://go.nrao.edu/casarundata
+      # - name: Check CASA versions and data server
+      #   run: |
+      #     python -m pip show casatools casaconfig
+      #     curl -fL -I https://go.nrao.edu/casarundata
 
       # - name: Install CASA runtime data
       #   run: |
