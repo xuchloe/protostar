@@ -45,26 +45,9 @@ jobs:
           python -m casaconfig --update-all
           python -m casaconfig --current-data
 
-      - name: Diagnose CASA data endpoint
+      - name: Test CASA data endpoint
         run: |
-          python - <<'PY'
-          import urllib.request
-          import urllib.error
-
-          url = "https://go.nrao.edu/casarundata"
-
-          try:
-              response = urllib.request.urlopen(url, timeout=30)
-              print("Status:", response.status)
-              print("Final URL:", response.url)
-              print(response.read(2000).decode())
-          except urllib.error.HTTPError as e:
-              print("HTTP error:", e.code)
-              print("Final URL:", e.url)
-              print("Response:", e.read().decode())
-          except Exception as e:
-              print(type(e).__name__, e)
-          PY
+          python -c "import urllib.request; r=urllib.request.urlopen('https://go.nrao.edu/casarundata'); print(r.status, r.url); print(r.read(1000).decode())"
 
       - name: Run tests
         run: python -m pytest -v
