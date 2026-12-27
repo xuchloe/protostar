@@ -47,11 +47,24 @@ jobs:
 
       - name: Diagnose CASA data endpoint
         run: |
-          echo "Testing GET request:"
-          curl -vL https://go.nrao.edu/casarundata
+          python - <<'PY'
+          import urllib.request
+          import urllib.error
 
-          echo "Testing casaconfig directly:"
-          python -c "from casaconfig import data_available; print(data_available())"
+          url = "https://go.nrao.edu/casarundata"
+
+          try:
+              response = urllib.request.urlopen(url, timeout=30)
+              print("Status:", response.status)
+              print("Final URL:", response.url)
+              print(response.read(2000).decode())
+          except urllib.error.HTTPError as e:
+              print("HTTP error:", e.code)
+              print("Final URL:", e.url)
+              print("Response:", e.read().decode())
+          except Exception as e:
+              print(type(e).__name__, e)
+          PY
 
       - name: Run tests
         run: python -m pytest -v
