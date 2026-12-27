@@ -1078,17 +1078,17 @@ def _statistics_from_extreme_peaks(prob_dict: dict) -> dict:
 
 
 def summary(
-        fits_file: str | Path,
-        threshold: float = 0.01,
-        radius_buffer: float = 5.0,
-        ext_threshold: float | None = None,
-        silence_dict: bool = False,
-        plot: bool = True,
-        save_path: str | Path | None = None,
-        file_name: str | None = None,
-        sig_figs: int | None = 3,
-        prim_beam_fwhm: Angle | None = None,
-    ):
+    fits_file: str | Path,
+    threshold: float = 0.01,
+    radius_buffer: float = 5.0,
+    ext_threshold: float | None = None,
+    silence_dict: bool = False,
+    plot: bool = True,
+    save_path: str | Path | None = None,
+    file_name: str | None = None,
+    sig_figs: int | None = 3,
+    prim_beam_fwhm: Angle | None = None,
+):
     """Summarize the statistics of an image in a dictionary and/or plot, with
     the option to save the plot as a .png file.
 
@@ -1729,8 +1729,8 @@ def summary(
         ra_hms = center_wcs.ra.hms
         dec_dms = center_wcs.dec.dms
         short_info['field_center'] = (
-            f"{ra_hms.h}h{ra_hms.m}m{ra_hms.s}s",
-            f"{dec_dms.d}h{dec_dms.m}m{dec_dms.s}s",
+            f"{ra_hms.h}h{ra_hms.m}m{round(ra_hms.s, 2)}s",
+            f"{dec_dms.d}d{dec_dms.m}m{round(dec_dms.s, 2)}s",
         )
         short_info['conservative_rms'] = conservative_rms
         short_info['conservative_snr'] = conservative_snr
